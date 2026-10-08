@@ -1,0 +1,75 @@
+"""Lecture, écriture et migration des sauvegardes.
+
+Règle d'or : une sauvegarde d'une ancienne version doit toujours se charger.
+Pour changer le format, augmenter SAVE_VERSION et ajouter une fonction dans MIGRATIONS
+qui transforme la version N en N+1.
+"""
+import json
+import os
+import shutil
+
+SAVE_VERSION = 2
+
+
+def save_dir():
+    # Dans le dossier utilisateur plutôt qu'AppData : les installations "packagées" de Python
+    # virtualisent AppData, ce qui donnerait des sauvegardes différentes selon le lanceur.
+    return os.environ.get("TASKBAR_TYCOON_DIR") or os.path.join(os.path.expanduser("~"), ".taskbar_tycoon")
+
+
+def save_path():
+    return os.path.join(save_dir(), "save.json")
+
+
+def _v1_to_v2(d):
+    """v2 : ajout des statistiques (estimées à partir de ce qu'on sait déjà)."""
+    levels = [s.get("lvl", 1) for s in d.get("slots", []) if isinstance(s, dict)]
+    d.setdefault("stats", {})
+    d["stats"].setdefault("max_level", max(levels, default=0))
+    d["stats"].setdefault("buildings_built", len(levels))
+    d["stats"].setdefault("perks_bought", sum(int(v) for v in d.get("perks", {}).values()))
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2}
+
+
+def migrate(d):
+    v = int(d.get("version", 1))
+    while v < SAVE_VERSION:
+        d = MIGRATIONS[v](d)
+        v += 1
+    d["version"] = SAVE_VERSION
+    return d
+
+
+def load_save():
+    """Renvoie les données migrées, ou None s'il n'y a pas de sauvegarde lisible."""
+    path = save_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        try:
+            os.replace(path, path + ".corrupt")
+        except Exception:
+            pass
+        return None
+    v = int(data.get("version", 1))
+    if v < SAVE_VERSION:
+        try:   # copie de l'ancienne version avant de la convertir
+            shutil.copyfile(path, os.path.join(save_dir(), f"save.v{v}.bak"))
+        except Exception:
+            pass
+    return migrate(data)
+
+
+def write_save(data):
+    os.makedirs(save_dir(), exist_ok=True)
+    data = dict(data, version=SAVE_VERSION)
+    tmp = save_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, save_path())

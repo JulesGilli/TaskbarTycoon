@@ -1,0 +1,310 @@
+"""Logique du jeu, sans aucune dépendance à l'interface."""
+import math
+from collections import defaultdict
+
+from .content import (BASE_SLOTS, BMAP, MAX_SLOTS, MILESTONES, OFFLINE_CAP, PAIR_RULES, PMAP,
+                      SAME_TYPE_BONUS, STAR_UNIT)
+
+STAT_DEFAULTS = dict(
+    play_time=0.0,          # secondes passées avec le jeu ouvert
+    run_time=0.0,           # durée de la partie en cours (hors-ligne compris)
+    buildings_built=0,
+    upgrades=0,
+    buildings_sold=0,
+    slots_bought=0,
+    clicks=0,
+    click_earned=0.0,
+    perks_bought=0,
+    offline_earned=0.0,
+    best_income=0.0,        # meilleur revenu/s jamais atteint
+    best_run_earned=0.0,    # plus gros gains sur une partie terminée
+    fastest_rebirth=None,   # partie la plus courte avant une renaissance (s)
+    max_level=0,            # plus haut niveau atteint par un bâtiment
+)
+
+# Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
+#   build(i, bid)  upgrade(i, levels)  sell(i, bid, value)  swap(i, j)  slot(count)
+#   click(value)   rebirth(gain)       perk(pid, level)     offline(gain, seconds)
+
+
+class Game:
+    def __init__(self):
+        self._listeners = defaultdict(list)
+        self._reset_state()
+        self._register_stats()
+
+    def _reset_state(self):
+        self.money = 10.0
+        self.run_earned = 0.0
+        self.total_earned = 0.0
+        self.stars = 0
+        self.stars_total = 0
+        self.rebirths = 0
+        self.perks = {}
+        self.slots = [None] * BASE_SLOTS
+        self.stats = dict(STAT_DEFAULTS)
+
+    def wipe(self):
+        """Efface toute la progression mais garde les écouteurs branchés."""
+        self._reset_state()
+
+    # ----- événements -----
+    def on(self, event, fn):
+        self._listeners[event].append(fn)
+        return fn
+
+    def emit(self, event, **data):
+        for fn in list(self._listeners[event]):
+            fn(self, **data)
+
+    def _inc(self, key, n=1):
+        self.stats[key] = (self.stats.get(key) or 0) + n
+
+    def _register_stats(self):
+        def on_upgrade(g, i, levels):
+            self._inc("upgrades", levels)
+            self.stats["max_level"] = max(self.stats["max_level"], self.slots[i]["lvl"])
+
+        def on_click(g, value):
+            self._inc("clicks")
+            self._inc("click_earned", value)
+
+        self.on("build", lambda g, **d: self._inc("buildings_built"))
+        self.on("upgrade", on_upgrade)
+        self.on("sell", lambda g, **d: self._inc("buildings_sold"))
+        self.on("slot", lambda g, **d: self._inc("slots_bought"))
+        self.on("click", on_click)
+        self.on("perk", lambda g, **d: self._inc("perks_bought"))
+        self.on("offline", lambda g, gain, seconds: self._inc("offline_earned", gain))
+
+    # ----- calculs -----
+    def perk(self, pid):
+        return self.perks.get(pid, 0)
+
+    def discount(self):
+        return 1 - 0.05 * self.perk("deal")
+
+    def mult(self):
+        return (1 + 0.10 * self.stars_total) * (1 + 0.25 * self.perk("prod"))
+
+    def count(self, bid):
+        return sum(1 for s in self.slots if s and s["b"] == bid)
+
+    def build_cost(self, bid):
+        return BMAP[bid]["cost"] * 1.15 ** self.count(bid) * self.discount()
+
+    def upgrade_cost(self, s, lvl=None):
+        lvl = s["lvl"] if lvl is None else lvl
+        return BMAP[s["b"]]["cost"] * 0.6 * 1.2 ** lvl * self.discount()
+
+    def synergy(self, i):
+        """Nombre de voisins directs du même type."""
+        s = self.slots[i]
+        return sum(1 for j in (i - 1, i + 1)
+                   if 0 <= j < len(self.slots) and self.slots[j] and self.slots[j]["b"] == s["b"])
+
+    def adjacency(self, i):
+        """Effets de voisinage sur la case i : liste de (libellé, bonus), bonus négatif = malus."""
+        s = self.slots[i]
+        out = []
+        for j in (i - 1, i + 1):
+            if not (0 <= j < len(self.slots)) or not self.slots[j]:
+                continue
+            nb = self.slots[j]["b"]
+            if nb == s["b"]:
+                out.append(("synergie", SAME_TYPE_BONUS))
+            pct = PAIR_RULES.get((s["b"], nb))
+            if pct:
+                out.append((BMAP[nb]["name"], pct))
+        return out
+
+    def adjacency_mult(self, i):
+        return max(0.0, 1 + sum(p for _, p in self.adjacency(i)))
+
+    @staticmethod
+    def milestone_mult(lvl):
+        return 2 ** sum(1 for m in MILESTONES if lvl >= m)
+
+    @staticmethod
+    def next_milestone(lvl):
+        return next((m for m in MILESTONES if m > lvl), None)
+
+    def slot_income(self, i):
+        s = self.slots[i]
+        if not s:
+            return 0.0
+        return (BMAP[s["b"]]["inc"] * s["lvl"] * self.milestone_mult(s["lvl"])
+                * self.adjacency_mult(i) * self.mult())
+
+    def income(self):
+        return sum(self.slot_income(i) for i in range(len(self.slots)))
+
+    def click_value(self):
+        return 1 + self.income() * (0.25 + 1.0 * self.perk("click"))
+
+    def slot_cost(self):
+        k = len(self.slots) - BASE_SLOTS - self.perk("land")
+        return 100 * 6 ** max(0, k)
+
+    def start_money(self):
+        return 10.0 * 10 ** self.perk("start")
+
+    def stars_gain(self):
+        return int(math.sqrt(max(0.0, self.run_earned) / STAR_UNIT))
+
+    def next_star_at(self):
+        return STAR_UNIT * (self.stars_gain() + 1) ** 2
+
+    def perk_cost(self, pid):
+        p = PMAP[pid]
+        return p["base"] * p["growth"] ** self.perk(pid)
+
+    def perk_maxed(self, pid):
+        m = PMAP[pid]["max"]
+        return m is not None and self.perk(pid) >= m
+
+    # ----- temps -----
+    def earn(self, amount):
+        self.money += amount
+        self.run_earned += amount
+        self.total_earned += amount
+
+    def advance(self, dt):
+        """Fait avancer le jeu de dt secondes pendant que le jeu est ouvert."""
+        inc = self.income()
+        self.earn(inc * dt)
+        self.stats["play_time"] += dt
+        self.stats["run_time"] += dt
+        if inc > self.stats["best_income"]:
+            self.stats["best_income"] = inc
+
+    def offline(self, elapsed):
+        t = min(max(0.0, elapsed), OFFLINE_CAP)
+        gain = self.income() * t * (0.25 + 0.15 * self.perk("offline"))
+        self.earn(gain)
+        self.stats["run_time"] += max(0.0, elapsed)
+        self.emit("offline", gain=gain, seconds=t)
+        return gain, t
+
+    # ----- actions -----
+    def build(self, i, bid):
+        cost = self.build_cost(bid)
+        if self.slots[i] is not None or self.money < cost:
+            return False
+        self.money -= cost
+        self.slots[i] = {"b": bid, "lvl": 1, "spent": cost}
+        self.emit("build", i=i, bid=bid)
+        return True
+
+    def upgrade(self, i, n=1):
+        s = self.slots[i]
+        done = 0
+        while s and done < n and done < 1000:
+            cost = self.upgrade_cost(s)
+            if self.money < cost:
+                break
+            self.money -= cost
+            s["spent"] += cost
+            s["lvl"] += 1
+            done += 1
+        if done:
+            self.emit("upgrade", i=i, levels=done)
+        return done
+
+    def upgrade_max_preview(self, i):
+        s = self.slots[i]
+        money, lvl, n, total = self.money, s["lvl"], 0, 0.0
+        while n < 1000:
+            c = self.upgrade_cost(s, lvl)
+            if money < c:
+                break
+            money -= c
+            total += c
+            lvl += 1
+            n += 1
+        return n, total
+
+    def sell_value(self, i):
+        s = self.slots[i]
+        return 0.5 * s["spent"] if s else 0
+
+    def sell(self, i):
+        s = self.slots[i]
+        if s:
+            value = self.sell_value(i)
+            self.money += value
+            self.slots[i] = None
+            self.emit("sell", i=i, bid=s["b"], value=value)
+
+    def swap(self, i, j):
+        if 0 <= j < len(self.slots):
+            self.slots[i], self.slots[j] = self.slots[j], self.slots[i]
+            self.emit("swap", i=i, j=j)
+
+    def buy_slot(self):
+        cost = self.slot_cost()
+        if len(self.slots) >= MAX_SLOTS or self.money < cost:
+            return False
+        self.money -= cost
+        self.slots.append(None)
+        self.emit("slot", count=len(self.slots))
+        return True
+
+    def click(self):
+        v = self.click_value()
+        self.earn(v)
+        self.emit("click", value=v)
+        return v
+
+    def rebirth(self):
+        gain = self.stars_gain()
+        if gain < 1:
+            return 0
+        st = self.stats
+        st["best_run_earned"] = max(st["best_run_earned"], self.run_earned)
+        if st["fastest_rebirth"] is None or st["run_time"] < st["fastest_rebirth"]:
+            st["fastest_rebirth"] = st["run_time"]
+        st["run_time"] = 0.0
+        self.stars += gain
+        self.stars_total += gain
+        self.rebirths += 1
+        self.money = self.start_money()
+        self.run_earned = 0.0
+        self.slots = [None] * min(MAX_SLOTS, BASE_SLOTS + self.perk("land"))
+        self.emit("rebirth", gain=gain)
+        return gain
+
+    def buy_perk(self, pid):
+        if self.perk_maxed(pid) or self.stars < self.perk_cost(pid):
+            return False
+        self.stars -= self.perk_cost(pid)
+        self.perks[pid] = self.perk(pid) + 1
+        if pid == "land" and len(self.slots) < MAX_SLOTS:
+            self.slots.append(None)
+        self.emit("perk", pid=pid, level=self.perks[pid])
+        return True
+
+    # ----- sauvegarde -----
+    def to_dict(self):
+        return dict(money=self.money, run_earned=self.run_earned, total_earned=self.total_earned,
+                    stars=self.stars, stars_total=self.stars_total, rebirths=self.rebirths,
+                    perks=self.perks, slots=self.slots, stats=self.stats)
+
+    def from_dict(self, d):
+        self.money = float(d.get("money", 10))
+        self.run_earned = float(d.get("run_earned", 0))
+        self.total_earned = float(d.get("total_earned", 0))
+        self.stars = int(d.get("stars", 0))
+        self.stars_total = int(d.get("stars_total", 0))
+        self.rebirths = int(d.get("rebirths", 0))
+        self.perks = {k: int(v) for k, v in d.get("perks", {}).items() if k in PMAP}
+        slots = []
+        for s in d.get("slots", [])[:MAX_SLOTS]:
+            if isinstance(s, dict) and s.get("b") in BMAP:
+                slots.append({"b": s["b"], "lvl": max(1, int(s.get("lvl", 1))),
+                              "spent": float(s.get("spent", 0))})
+            else:
+                slots.append(None)
+        self.slots = slots or [None] * BASE_SLOTS
+        self.stats = dict(STAT_DEFAULTS)
+        self.stats.update({k: v for k, v in (d.get("stats") or {}).items() if k in STAT_DEFAULTS})

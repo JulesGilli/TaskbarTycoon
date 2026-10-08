@@ -1,0 +1,807 @@
+"""Interface Tkinter : la barre, les infobulles, les menus et le panneau de renaissance."""
+import os
+import subprocess
+import sys
+import time
+import tkinter as tk
+from tkinter import messagebox
+
+from . import save as savefile
+from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
+                     virtual_screen)
+from .content import BMAP, BUILDINGS, MAX_SLOTS, PERKS, PMAP, STAR_UNIT
+from .game import Game
+from .util import fmt, fmt_time
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LAUNCHER = os.path.join(ROOT_DIR, "taskbar_tycoon.pyw")
+STARTUP_LNK = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
+                           "Programs", "Startup", "Taskbar Tycoon.lnk")
+
+BG = "#1b1b21"
+BG2 = "#26262e"
+BORDER = "#3a3a48"
+FG = "#ececf2"
+MUTED = "#8a8a99"
+GOLD = "#f5c542"
+GREEN = "#4cd27a"
+RED = "#e05555"
+STAR = "#ffd84a"
+ACCENT = "#3d6df2"
+UI = "Segoe UI"
+UIB = "Segoe UI Semibold"
+EMOJI = "Segoe UI Emoji"
+
+
+def shade(color, f):
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    r, g, b = (max(0, min(255, int(c * f))) for c in (r, g, b))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def rrect(c, x1, y1, x2, y2, r, **kw):
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+
+class RebirthPanel:
+    def __init__(self, app):
+        self.app = app
+        s = app.scale
+        f = lambda px, bold=False: (UIB if bold else UI, -round(px * s))
+        t = self.win = tk.Toplevel(app.root)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        t.configure(bg=BORDER)
+        body = tk.Frame(t, bg=BG, padx=round(16 * s), pady=round(12 * s))
+        body.pack(padx=1, pady=1)
+
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="⭐ Renaissance", font=f(19, True), fg=STAR, bg=BG).pack(side="left")
+        close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: app.close_panel())
+
+        self.info = tk.Label(body, justify="left", anchor="w", font=f(13), fg=FG, bg=BG)
+        self.info.pack(fill="x", pady=(round(8 * s), round(8 * s)))
+        self.rb = tk.Button(body, font=f(14, True), relief="flat", bd=0, cursor="hand2",
+                            pady=round(6 * s), command=self.click_rebirth)
+        self.rb.pack(fill="x")
+
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=round(12 * s))
+        tk.Label(body, text="Boutique d'étoiles", font=f(15, True), fg=FG, bg=BG).pack(anchor="w")
+        tk.Label(body, text="Dépenser une étoile ne fait pas perdre son bonus de +10 %.",
+                 font=f(11), fg=MUTED, bg=BG).pack(anchor="w", pady=(0, round(6 * s)))
+
+        grid = tk.Frame(body, bg=BG)
+        grid.pack(fill="x")
+        grid.columnconfigure(1, weight=1)
+        self.rows = {}
+        for r, p in enumerate(PERKS):
+            tk.Label(grid, text=p["icon"], font=(EMOJI, -round(20 * s)), fg=FG, bg=BG) \
+                .grid(row=r, column=0, padx=(0, round(10 * s)), pady=round(3 * s))
+            txt = tk.Frame(grid, bg=BG)
+            txt.grid(row=r, column=1, sticky="w")
+            tk.Label(txt, text=p["name"], font=f(13, True), fg=FG, bg=BG).pack(anchor="w")
+            tk.Label(txt, text=p["desc"], font=f(11), fg=MUTED, bg=BG).pack(anchor="w")
+            lvl = tk.Label(grid, font=f(12), fg=MUTED, bg=BG, width=6)
+            lvl.grid(row=r, column=2, padx=round(8 * s))
+            btn = tk.Button(grid, font=f(12, True), relief="flat", bd=0, cursor="hand2", width=7,
+                            command=lambda pid=p["id"]: self.buy(pid))
+            btn.grid(row=r, column=3)
+            self.rows[p["id"]] = (lvl, btn)
+
+        self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
+        self.stats.pack(anchor="w", pady=(round(10 * s), 0))
+        self.confirm_until = 0.0
+        self.refresh()
+
+    @staticmethod
+    def style(btn, text, enabled, color):
+        btn.config(text=text, state="normal" if enabled else "disabled",
+                   bg=color if enabled else BG2, fg="white", activebackground=shade(color, 1.2),
+                   activeforeground="white", disabledforeground=MUTED)
+
+    def click_rebirth(self):
+        g = self.app.g
+        if g.stars_gain() < 1:
+            return
+        if time.time() < self.confirm_until:
+            self.confirm_until = 0
+            self.app.do_rebirth()
+        else:
+            self.confirm_until = time.time() + 3
+        self.refresh()
+
+    def buy(self, pid):
+        if self.app.g.buy_perk(pid):
+            self.app.after_change(rebuild=(pid == "land"))
+        self.refresh()
+
+    def refresh(self):
+        g = self.app.g
+        gain = g.stars_gain()
+        self.info.config(text=(
+            f"Étoiles à dépenser : {fmt(g.stars)}      Gagnées au total : {fmt(g.stars_total)}\n"
+            f"Bonus permanent : +{fmt(g.stars_total * 10)} % de revenus\n"
+            f"Renaissances : {g.rebirths}\n\n"
+            f"Gains de cette partie : {fmt(g.run_earned)}\n"
+            f"Prochaine étoile à : {fmt(g.next_star_at())}"))
+        if gain >= 1:
+            if time.time() < self.confirm_until:
+                self.style(self.rb, "Sûr ? Re-clique pour tout recommencer", True, RED)
+            else:
+                self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐", True, "#b8860b")
+        else:
+            self.style(self.rb, f"Renaissance possible dès {fmt(STAR_UNIT)} gagnés", False, BG2)
+        for pid, (lvl, btn) in self.rows.items():
+            p = PMAP[pid]
+            lvl.config(text=f"Nv {g.perk(pid)}" + (f"/{p['max']}" if p["max"] else ""))
+            if g.perk_maxed(pid):
+                self.style(btn, "MAX", False, BG2)
+            else:
+                cost = g.perk_cost(pid)
+                self.style(btn, f"{fmt(cost)} ⭐", g.stars >= cost, ACCENT)
+        st = g.stats
+        fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
+        self.stats.config(text=(
+            f"Multiplicateur global : x{g.mult():.2f}\n"
+            f"Total gagné (toutes parties) : {fmt(g.total_earned)}\n"
+            f"Temps de jeu : {fmt_time(st['play_time'])}   ·   partie en cours : {fmt_time(st['run_time'])}\n"
+            f"Meilleur revenu : {fmt(st['best_income'])}/s   ·   renaissance la plus rapide : {fastest}\n"
+            f"Bâtiments construits : {st['buildings_built']}   ·   niveau max : {st['max_level']}"
+            f"   ·   clics : {st['clicks']}"))
+        self.app.place_popup(self.win, self.app.star_c)
+
+
+class App:
+    def __init__(self):
+        self.g = Game()
+        self.saved_pos = None
+        last_seen = self.load()
+
+        self.root = root = tk.Tk()
+        root.withdraw()
+        root.title("Taskbar Tycoon")
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        root.configure(bg=BORDER)
+        root.report_callback_exception = self.on_error
+        self.scale = root.winfo_fpixels("1i") / 96.0
+
+        self.menu_open = False
+        self.hidden = False
+        self.hover = None
+        self.flash = {}
+        self.tip = None
+        self.tip_src = None
+        self.tip_widget = None
+        self.panel = None
+        self.toast_win = None
+        self.pulse = False
+        self.drag = None
+        self.slot_canvases = []
+
+        self.compute_metrics()
+        self.build_ui()
+        root.deiconify()
+        self.place_window(self.saved_pos)
+
+        if last_seen:
+            gain, t = self.g.offline(time.time() - last_seen)
+            if gain >= 1 and t >= 60:
+                self.root.after(600, lambda: self.toast(
+                    f"💤  Pendant ton absence ({fmt_time(t)}) :  +{fmt(gain)}", 7000, GOLD))
+
+        self.t_last = time.time()
+        self.tick()
+        self.refresh_loop()
+        self.watch_loop()
+        self.autosave_loop()
+
+    # ----- géométrie -----
+    def compute_metrics(self):
+        s = self.scale
+        tb = self.tb = taskbar_rect()
+        if tb and (tb[2] - tb[0]) > (tb[3] - tb[1]):
+            h = tb[3] - tb[1]
+        else:
+            h = round(48 * s)
+        self.H = max(round(36 * s), min(h, round(72 * s)))
+        self.Hi = self.H - 2                       # hauteur intérieure (bordure 1 px)
+        self.pad = max(3, round(self.Hi * 0.11))
+        self.S = self.Hi - 2 * self.pad            # taille d'une tuile
+        self.gap = max(3, round(self.Hi * 0.10))
+
+    def default_pos(self):
+        sh = self.root.winfo_screenheight()
+        if self.tb and (self.tb[2] - self.tb[0]) > (self.tb[3] - self.tb[1]):
+            bottom = min(self.tb[3], sh) if self.tb[3] > sh // 2 else self.tb[1] + self.H
+            return self.tb[0] + round(12 * self.scale), bottom - self.H
+        return round(12 * self.scale), sh - self.H - round(60 * self.scale)
+
+    def place_window(self, pos=None):
+        # bureau virtuel (tous les écrans)
+        ox, oy, vw, vh = virtual_screen()
+        vw = vw or self.root.winfo_screenwidth()
+        vh = vh or self.root.winfo_screenheight()
+        if not (pos and ox - 50 <= pos[0] < ox + vw - 50 and oy <= pos[1] < oy + vh - 10):
+            pos = self.default_pos()
+        self.root.geometry(f"+{int(pos[0])}+{int(pos[1])}")
+        self.saved_pos = (int(pos[0]), int(pos[1]))
+
+    def place_popup(self, win, anchor_widget):
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        ax = anchor_widget.winfo_rootx() + anchor_widget.winfo_width() // 2
+        ry = self.root.winfo_rooty()
+        sw = self.root.winfo_screenwidth()
+        x = min(max(0, ax - w // 2), max(0, sw - w))
+        y = ry - h - 6 if ry - h - 6 >= 0 else ry + self.root.winfo_height() + 6
+        win.geometry(f"+{x}+{y}")
+
+    # ----- construction de la barre -----
+    def build_ui(self):
+        root, s, Hi = self.root, self.scale, self.Hi
+        self.bar = bar = tk.Frame(root, bg=BG)
+        bar.pack(padx=1, pady=1)
+
+        # poignée
+        gw = round(14 * s)
+        self.grip = g = tk.Canvas(bar, width=gw, height=Hi, bg=BG, highlightthickness=0, cursor="fleur")
+        g.pack(side="left")
+        d = max(2, round(2 * s))
+        for row in range(3):
+            for col in range(2):
+                cx = gw // 2 + (col * 2 - 1) * round(2.5 * s)
+                cy = Hi // 2 + (row - 1) * round(5 * s)
+                g.create_oval(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2, fill=MUTED, outline="")
+        g.bind("<ButtonPress-1>", self.drag_start)
+        g.bind("<B1-Motion>", self.drag_move)
+        g.bind("<ButtonRelease-1>", self.drag_end)
+        g.bind("<Button-3>", self.grip_menu)
+        self.bind_tip(g, lambda: "Glisser pour déplacer\nClic droit : menu")
+
+        # argent
+        mb = tk.Frame(bar, bg=BG, cursor="hand2", width=round(96 * s), height=Hi)
+        mb.pack(side="left", padx=(round(4 * s), round(6 * s)))
+        mb.pack_propagate(False)
+        inner = tk.Frame(mb, bg=BG, cursor="hand2")
+        inner.pack(expand=True, fill="x")
+        self.money_lbl = tk.Label(inner, text="", font=(UIB, -round(Hi * 0.36)), fg=GOLD, bg=BG,
+                                  anchor="w", cursor="hand2")
+        self.money_lbl.pack(fill="x")
+        self.rate_lbl = tk.Label(inner, text="", font=(UI, -round(Hi * 0.23)), fg=MUTED, bg=BG,
+                                 anchor="w", cursor="hand2")
+        self.rate_lbl.pack(fill="x")
+        for w in (mb, inner, self.money_lbl, self.rate_lbl):
+            w.bind("<Button-1>", self.on_money_click)
+            self.bind_tip(w, self.money_tip, anchor=mb)
+
+        # cases
+        self.slots_frame = tk.Frame(bar, bg=BG)
+        self.slots_frame.pack(side="left")
+
+        cw = self.S + self.gap
+        self.plus_c = tk.Canvas(bar, width=cw, height=Hi, bg=BG, highlightthickness=0, cursor="hand2")
+        self.plus_c.pack(side="left")
+        self.plus_c.bind("<Button-1>", self.on_buy_slot)
+        self.plus_c.bind("<Enter>", lambda e: self.set_hover("plus"))
+        self.plus_c.bind("<Leave>", lambda e: self.set_hover(None))
+        self.bind_tip(self.plus_c, self.plus_tip)
+
+        self.star_c = tk.Canvas(bar, width=cw, height=Hi, bg=BG, highlightthickness=0, cursor="hand2")
+        self.star_c.pack(side="left")
+        self.star_c.bind("<Button-1>", lambda e: self.toggle_panel())
+        self.star_c.bind("<Enter>", lambda e: self.set_hover("star"))
+        self.star_c.bind("<Leave>", lambda e: self.set_hover(None))
+        self.bind_tip(self.star_c, self.star_tip)
+
+        self.close_c = tk.Label(bar, text="✕", font=(UI, -round(Hi * 0.26)), fg=MUTED, bg=BG,
+                                cursor="hand2", padx=round(5 * s))
+        self.close_c.pack(side="left", fill="y")
+        self.close_c.bind("<Button-1>", lambda e: self.quit())
+        self.close_c.bind("<Enter>", lambda e: self.close_c.config(fg=RED))
+        self.close_c.bind("<Leave>", lambda e: self.close_c.config(fg=MUTED))
+        self.bind_tip(self.close_c, lambda: "Sauvegarder et quitter")
+
+        self.rebuild_slots()
+
+    def rebuild_slots(self):
+        for c in self.slot_canvases:
+            c.destroy()
+        self.slot_canvases = []
+        for i in range(len(self.g.slots)):
+            c = tk.Canvas(self.slots_frame, width=self.S + self.gap, height=self.Hi, bg=BG,
+                          highlightthickness=0, cursor="hand2")
+            c.pack(side="left")
+            c.bind("<Enter>", lambda e, i=i: self.set_hover(i))
+            c.bind("<Leave>", lambda e: self.set_hover(None))
+            c.bind("<Button-1>", lambda e, i=i: self.on_slot_click(e, i))
+            c.bind("<Shift-Button-1>", lambda e, i=i: self.on_slot_click(e, i, maxi=True))
+            c.bind("<Button-3>", lambda e, i=i: self.on_slot_right(e, i))
+            self.bind_tip(c, lambda i=i: self.slot_tip(i))
+            self.slot_canvases.append(c)
+        if len(self.g.slots) >= MAX_SLOTS:
+            self.plus_c.pack_forget()
+        elif not self.plus_c.winfo_ismapped():
+            self.plus_c.pack(side="left", before=self.star_c)
+        self.hover = None
+
+    # ----- dessin -----
+    def draw_slot(self, i):
+        c, g = self.slot_canvases[i], self.g
+        c.delete("all")
+        S, p, gap, Hi = self.S, self.pad, self.gap, self.Hi
+        x1, y1 = gap // 2, p
+        x2, y2 = x1 + S, y1 + S
+        r = max(4, S // 5)
+        hover = self.hover == i
+        fl = self.flash.get(i)
+        flash_col = fl[1] if fl and fl[0] > time.time() else None
+        s = g.slots[i]
+        if s is None:
+            rrect(c, x1, y1, x2, y2, r, fill="#2c2c36" if hover else BG2,
+                  outline=flash_col or ("#55556a" if hover else "#383846"), width=1)
+            c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 1, text="+", fill=FG if hover else MUTED,
+                          font=(UI, -round(S * 0.5)))
+            return
+        b = BMAP[s["b"]]
+        col = b["color"]
+        cy = (y1 + y2) / 2
+        # liens de synergie
+        link = shade(col, 1.45)
+        lh = max(2, round(S * 0.07))
+        if i > 0 and g.slots[i - 1] and g.slots[i - 1]["b"] == s["b"]:
+            c.create_rectangle(0, cy - lh, x1 + r, cy + lh, fill=link, outline="")
+        if i + 1 < len(g.slots) and g.slots[i + 1] and g.slots[i + 1]["b"] == s["b"]:
+            c.create_rectangle(x2 - r, cy - lh, S + gap, cy + lh, fill=link, outline="")
+        fill = shade(col, 1.25) if (hover or flash_col == GREEN) else col
+        rrect(c, x1, y1, x2, y2, r, fill=fill,
+              outline=flash_col if flash_col == RED else shade(col, 1.5), width=2 if flash_col == RED else 1)
+        c.create_text((x1 + x2) / 2, cy - S * 0.07, text=b["icon"], fill="white",
+                      font=(EMOJI, -round(S * 0.46)))
+        lvl = str(s["lvl"])
+        lf = (UIB, -round(S * 0.27))
+        c.create_text(x2 - 2, y2 + 0, anchor="se", text=lvl, fill="#000000", font=lf)
+        c.create_text(x2 - 3, y2 - 1, anchor="se", text=lvl, fill="white", font=lf)
+        if g.money >= g.upgrade_cost(s):
+            dr = max(3, round(S * 0.09))
+            c.create_oval(x2 - 2 * dr - 1, y1 + 1, x2 - 1, y1 + 2 * dr + 1, fill=GREEN, outline=BG)
+
+    def draw_plus(self):
+        c, g = self.plus_c, self.g
+        c.delete("all")
+        if len(g.slots) >= MAX_SLOTS:
+            return
+        S, p, gap = self.S, self.pad, self.gap
+        x1, y1, x2, y2 = gap // 2, p, gap // 2 + S, p + S
+        ok = g.money >= g.slot_cost()
+        hover = self.hover == "plus"
+        rrect(c, x1, y1, x2, y2, max(4, S // 5), fill="#24302a" if ok else BG,
+              outline=GREEN if ok else ("#55556a" if hover else "#33333f"), width=1)
+        c.create_text((x1 + x2) / 2, y1 + S * 0.38, text="⊞", fill=GREEN if ok else MUTED,
+                      font=(UI, -round(S * 0.42)))
+        c.create_text((x1 + x2) / 2, y2 - S * 0.16, text=fmt(g.slot_cost()), fill=GREEN if ok else MUTED,
+                      font=(UI, -round(S * 0.21)))
+
+    def draw_star(self):
+        c, g = self.star_c, self.g
+        c.delete("all")
+        S, p, gap = self.S, self.pad, self.gap
+        x1, y1, x2, y2 = gap // 2, p, gap // 2 + S, p + S
+        gain = g.stars_gain()
+        ready = gain >= 1
+        hover = self.hover == "star" or self.panel is not None
+        if ready:
+            fill = "#5a4810" if (self.pulse or hover) else "#3e320c"
+            outline = STAR
+        else:
+            fill = "#2c2c36" if hover else BG2
+            outline = "#383846"
+        rrect(c, x1, y1, x2, y2, max(4, S // 5), fill=fill, outline=outline, width=1)
+        c.create_text((x1 + x2) / 2, y1 + S * (0.40 if ready else 0.5), text="⭐",
+                      fill=STAR if ready else MUTED, font=(EMOJI, -round(S * (0.42 if ready else 0.46))))
+        if ready:
+            c.create_text((x1 + x2) / 2, y2 - S * 0.15, text=f"+{fmt(gain)}", fill=STAR,
+                          font=(UIB, -round(S * 0.22)))
+
+    def refresh_ui(self):
+        g = self.g
+        self.money_lbl.config(text=fmt(g.money))
+        self.rate_lbl.config(text=f"+{fmt(g.income())}/s")
+        for i in range(len(self.slot_canvases)):
+            self.draw_slot(i)
+        self.draw_plus()
+        self.draw_star()
+        if self.tip_src and self.tip and not self.hidden:
+            self.tip_update()
+        if self.panel:
+            self.panel.refresh()
+
+    # ----- infobulles -----
+    def bind_tip(self, widget, src, anchor=None):
+        widget.bind("<Enter>", lambda e: self.tip_show(src, anchor or widget), add="+")
+        widget.bind("<Leave>", lambda e: self.tip_hide(), add="+")
+
+    def tip_show(self, src, widget):
+        if self.menu_open or self.drag:
+            return
+        self.tip_src, self.tip_widget = src, widget
+        if not self.tip:
+            t = self.tip = tk.Toplevel(self.root)
+            t.overrideredirect(True)
+            t.attributes("-topmost", True)
+            t.configure(bg=BORDER)
+            self.tip_lbl = tk.Label(t, bg=BG2, fg=FG, justify="left", font=(UI, -round(13 * self.scale)),
+                                    padx=round(9 * self.scale), pady=round(6 * self.scale))
+            self.tip_lbl.pack(padx=1, pady=1)
+        self.tip_update()
+        self.tip.deiconify()
+        set_topmost(self.tip)
+
+    def tip_update(self):
+        try:
+            text = self.tip_src()
+        except Exception:
+            text = ""
+        if text != self.tip_lbl.cget("text"):
+            self.tip_lbl.config(text=text)
+        self.place_popup(self.tip, self.tip_widget)
+
+    def tip_hide(self):
+        self.tip_src = None
+        if self.tip:
+            self.tip.withdraw()
+
+    def money_tip(self):
+        g = self.g
+        return (f"Clic : +{fmt(g.click_value())}\n"
+                f"Revenus : {fmt(g.income())}/s   (multiplicateur x{g.mult():.2f})\n"
+                f"Gagné cette partie : {fmt(g.run_earned)}")
+
+    def slot_tip(self, i):
+        g = self.g
+        if i >= len(g.slots):
+            return ""
+        s = g.slots[i]
+        if s is None:
+            return ("Case libre — clic pour construire\n"
+                    "Astuce : deux bâtiments identiques côte à côte\n"
+                    "gagnent +25 % chacun.")
+        b = BMAP[s["b"]]
+        adj = g.adjacency(i)
+        nm = g.next_milestone(s["lvl"])
+        lines = [f"{b['icon']}  {b['name']} — niveau {s['lvl']}",
+                 f"Revenu : {fmt(g.slot_income(i))}/s"]
+        if adj:
+            total = {}
+            for label, p in adj:
+                total[label] = total.get(label, 0) + p
+            lines.append("Voisinage : " + ", ".join(f"{p * 100:+.0f} % {label}" for label, p in total.items()))
+        if nm:
+            lines.append(f"Revenu x2 au niveau {nm}")
+        lines += ["", f"Clic : améliorer — {fmt(g.upgrade_cost(s))}",
+                  "Maj+clic : améliorer au max   ·   Clic droit : options"]
+        return "\n".join(lines)
+
+    def plus_tip(self):
+        return f"Nouvelle case — {fmt(self.g.slot_cost())}\n({len(self.g.slots)}/{MAX_SLOTS} cases)"
+
+    def star_tip(self):
+        g = self.g
+        gain = g.stars_gain()
+        head = (f"Renaissance disponible : +{fmt(gain)} ⭐" if gain >= 1
+                else f"Renaissance dès {fmt(STAR_UNIT)} gagnés ({fmt(g.run_earned)})")
+        return f"{head}\nÉtoiles : {fmt(g.stars)}   ·   bonus +{fmt(g.stars_total * 10)} %\nClic : ouvrir le panneau"
+
+    # ----- toast -----
+    def toast(self, text, ms=4000, color=FG):
+        if self.toast_win:
+            self.toast_win.destroy()
+        t = self.toast_win = tk.Toplevel(self.root)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        t.configure(bg=BORDER)
+        tk.Label(t, text=text, bg=BG2, fg=color, font=(UIB, -round(14 * self.scale)),
+                 padx=round(12 * self.scale), pady=round(7 * self.scale)).pack(padx=1, pady=1)
+        self.place_popup(t, self.money_lbl)
+
+        def kill(win=t):
+            if self.toast_win is win:
+                self.toast_win = None
+            win.destroy()
+        t.after(ms, kill)
+        t.bind("<Button-1>", lambda e: kill())
+
+    # ----- menus -----
+    def new_menu(self):
+        return tk.Menu(self.root, tearoff=0, bg=BG2, fg=FG, activebackground=ACCENT,
+                       activeforeground="white", disabledforeground="#62626f",
+                       font=(UI, -round(14 * self.scale)), bd=0, relief="flat")
+
+    def popup(self, m, e):
+        self.tip_hide()
+        self.menu_open = True
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+            self.menu_open = False
+
+    def build_menu(self, e, i):
+        g = self.g
+        m = self.new_menu()
+        m.add_command(label="Construire…", state="disabled")
+        m.add_separator()
+        shown_locked = False
+        for b in BUILDINGS:
+            cost = g.build_cost(b["id"])
+            ok = g.money >= cost
+            if not ok and b["cost"] > max(g.money, g.run_earned, 10) * 50:
+                if shown_locked:
+                    continue
+                shown_locked = True
+                m.add_command(label=f"🔒  ???", accelerator=fmt(cost), state="disabled")
+                continue
+            m.add_command(label=f"{b['icon']}  {b['name']}    +{fmt(b['inc'] * g.mult())}/s",
+                          accelerator=fmt(cost), state="normal" if ok else "disabled",
+                          command=lambda bid=b["id"]: self.do_build(i, bid))
+        self.popup(m, e)
+
+    def building_menu(self, e, i):
+        g = self.g
+        s = g.slots[i]
+        b = BMAP[s["b"]]
+        m = self.new_menu()
+        m.add_command(label=f"{b['icon']}  {b['name']} — niveau {s['lvl']}", state="disabled")
+        m.add_separator()
+        cost = g.upgrade_cost(s)
+        m.add_command(label="⬆  Améliorer", accelerator=fmt(cost),
+                      state="normal" if g.money >= cost else "disabled",
+                      command=lambda: self.do_upgrade(i, 1))
+        n, total = g.upgrade_max_preview(i)
+        m.add_command(label=f"⏫  Améliorer au max (+{n})", accelerator=fmt(total) if n else "",
+                      state="normal" if n else "disabled", command=lambda: self.do_upgrade(i, 1000))
+        m.add_separator()
+        m.add_command(label="◀  Déplacer à gauche", state="normal" if i > 0 else "disabled",
+                      command=lambda: self.do_swap(i, i - 1))
+        m.add_command(label="▶  Déplacer à droite", state="normal" if i + 1 < len(g.slots) else "disabled",
+                      command=lambda: self.do_swap(i, i + 1))
+        m.add_separator()
+        m.add_command(label="💸  Vendre", accelerator=f"+{fmt(g.sell_value(i))}",
+                      command=lambda: self.do_sell(i))
+        self.popup(m, e)
+
+    def grip_menu(self, e):
+        m = self.new_menu()
+        m.add_command(label="Replacer sur la barre des tâches", command=self.reset_position)
+        self.startup_var = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
+        m.add_checkbutton(label="Lancer au démarrage de Windows", variable=self.startup_var,
+                          command=self.toggle_startup)
+        m.add_separator()
+        m.add_command(label="Réinitialiser la partie…", command=self.hard_reset)
+        m.add_command(label="Quitter", command=self.quit)
+        self.popup(m, e)
+
+    # ----- actions -----
+    def set_flash(self, i, color):
+        self.flash[i] = (time.time() + 0.18, color)
+        self.root.after(200, self.refresh_ui)
+
+    def set_hover(self, key):
+        self.hover = key
+        self.refresh_ui()
+
+    def after_change(self, rebuild=False):
+        if rebuild:
+            self.rebuild_slots()
+        self.refresh_ui()
+
+    def on_money_click(self, e):
+        self.g.click()
+        self.money_lbl.config(fg="white")
+        self.root.after(110, lambda: self.money_lbl.config(fg=GOLD))
+        self.refresh_ui()
+
+    def on_slot_click(self, e, i, maxi=False):
+        if i >= len(self.g.slots):
+            return
+        if self.g.slots[i] is None:
+            self.build_menu(e, i)
+        else:
+            self.do_upgrade(i, 1000 if maxi else 1)
+        return "break"
+
+    def on_slot_right(self, e, i):
+        if i >= len(self.g.slots):
+            return
+        if self.g.slots[i] is None:
+            self.build_menu(e, i)
+        else:
+            self.building_menu(e, i)
+
+    def do_build(self, i, bid):
+        if self.g.build(i, bid):
+            self.set_flash(i, GREEN)
+        self.refresh_ui()
+
+    def do_upgrade(self, i, n):
+        self.set_flash(i, GREEN if self.g.upgrade(i, n) else RED)
+        self.refresh_ui()
+
+    def do_swap(self, i, j):
+        self.g.swap(i, j)
+        self.set_flash(j, GREEN)
+        self.refresh_ui()
+
+    def do_sell(self, i):
+        self.g.sell(i)
+        self.refresh_ui()
+
+    def on_buy_slot(self, e):
+        if self.g.buy_slot():
+            self.after_change(rebuild=True)
+            self.save()
+
+    def toggle_panel(self):
+        if self.panel:
+            self.close_panel()
+        else:
+            self.tip_hide()
+            self.panel = RebirthPanel(self)
+            set_topmost(self.panel.win)
+        self.refresh_ui()
+
+    def close_panel(self):
+        if self.panel:
+            self.panel.win.destroy()
+            self.panel = None
+            self.refresh_ui()
+
+    def do_rebirth(self):
+        gain = self.g.rebirth()
+        if gain:
+            self.flash.clear()
+            self.after_change(rebuild=True)
+            self.save()
+            self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐   (bonus total +{fmt(self.g.stars_total * 10)} %)",
+                       6000, STAR)
+
+    def reset_position(self):
+        self.tb = taskbar_rect()
+        self.place_window(None)
+        self.save()
+
+    def toggle_startup(self):
+        try:
+            if self.startup_var.get():
+                pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                if not os.path.exists(pyw):
+                    pyw = sys.executable
+                script = LAUNCHER
+                q = lambda p: p.replace("'", "''")
+                ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{q(STARTUP_LNK)}');"
+                      f"$s.TargetPath='{q(pyw)}';$s.Arguments='\"{q(script)}\"';"
+                      f"$s.WorkingDirectory='{q(os.path.dirname(script))}';$s.Save()")
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000,
+                               timeout=15)
+                self.toast("Taskbar Tycoon se lancera au démarrage de Windows")
+            elif os.path.exists(STARTUP_LNK):
+                os.remove(STARTUP_LNK)
+                self.toast("Lancement au démarrage désactivé")
+        except Exception as ex:
+            self.toast(f"Impossible : {ex}", 5000, RED)
+
+    def hard_reset(self):
+        if messagebox.askyesno("Taskbar Tycoon",
+                               "Effacer TOUTE la progression (y compris les étoiles) ?", parent=self.root):
+            self.g.wipe()
+            self.close_panel()
+            self.after_change(rebuild=True)
+            self.save()
+
+    # ----- déplacement -----
+    def drag_start(self, e):
+        self.tip_hide()
+        self.drag = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
+
+    def drag_move(self, e):
+        if not self.drag:
+            return
+        x, y = e.x_root - self.drag[0], e.y_root - self.drag[1]
+        tb = self.tb
+        if tb and (tb[2] - tb[0]) > (tb[3] - tb[1]):
+            snap_y = tb[3] - self.H
+            if abs(y - snap_y) < round(18 * self.scale):
+                y = snap_y
+        self.root.geometry(f"+{x}+{y}")
+        if self.panel:
+            self.panel.refresh()
+
+    def drag_end(self, e):
+        self.drag = None
+        self.saved_pos = (self.root.winfo_x(), self.root.winfo_y())
+        self.save()
+
+    # ----- boucles -----
+    def tick(self):
+        now = time.time()
+        dt = now - self.t_last
+        self.t_last = now
+        if dt > 15:      # PC en veille : on compte comme du hors-ligne
+            self.g.offline(dt)
+        elif dt > 0:
+            self.g.advance(dt)
+        self.root.after(100, self.tick)
+
+    def refresh_loop(self):
+        self.pulse = not self.pulse
+        if not self.hidden:
+            self.refresh_ui()
+        self.root.after(400, self.refresh_loop)
+
+    def watch_loop(self):
+        try:
+            fs = foreground_is_fullscreen(int(self.root.wm_frame(), 16))
+        except Exception:
+            fs = False
+        if fs and not self.hidden:
+            self.hidden = True
+            self.tip_hide()
+            self.close_panel()
+            self.root.withdraw()
+        elif not fs and self.hidden:
+            self.hidden = False
+            self.root.deiconify()
+        if not self.hidden and not self.menu_open and not self.drag:
+            set_topmost(self.root)
+            if self.panel:
+                set_topmost(self.panel.win)
+        self.root.after(700, self.watch_loop)
+
+    def autosave_loop(self):
+        self.save()
+        self.root.after(10000, self.autosave_loop)
+
+    # ----- sauvegarde -----
+    def save(self):
+        try:
+            data = self.g.to_dict()
+            data.update(pos=self.saved_pos, last_seen=time.time())
+            savefile.write_save(data)
+        except Exception:
+            self.on_error(*sys.exc_info())
+
+    def load(self):
+        data = savefile.load_save()
+        if not data:
+            return None
+        self.g.from_dict(data)
+        self.saved_pos = data.get("pos")
+        return data.get("last_seen")
+
+    def on_error(self, *args):
+        import traceback
+        try:
+            os.makedirs(savefile.save_dir(), exist_ok=True)
+            with open(os.path.join(savefile.save_dir(), "errors.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(*args)) + "\n")
+        except Exception:
+            pass
+
+    def quit(self):
+        self.save()
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def main():
+    mutex = single_instance()
+    if mutex is None:
+        return
+    App().run()
