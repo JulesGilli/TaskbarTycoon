@@ -17,6 +17,51 @@ BUILDINGS = [
 ]
 BMAP = {b["id"]: b for b in BUILDINGS}
 
+# --- Évolutions -------------------------------------------------------------
+# Au niveau EVOLVE_LEVEL, un bâtiment peut évoluer : il garde sa famille ("b" dans la case),
+# mais prend un palier "t", une nouvelle forme (icône, nom, règles de voisinage), un revenu de base
+# x TIER_INCOME, et repart au niveau 1 avec des améliorations x TIER_UPGRADE_COST plus chères.
+EVOLVE_LEVEL = 50
+EVOLVE_COST = 20              # coût = 20 x le prix de la prochaine amélioration
+TIER_INCOME = 10
+TIER_UPGRADE_COST = 2
+EVOLUTIONS = {
+    "farm":    [dict(id="ranch",     name="Ranch",              icon="🐄"),
+                dict(id="agro",      name="Agro-empire",        icon="🚜")],
+    "saw":     [dict(id="carpentry", name="Menuiserie",         icon="🪑"),
+                dict(id="luthier",   name="Lutherie",           icon="🎻")],
+    "mine":    [dict(id="diamond",   name="Mine de diamants",   icon="💎"),
+                dict(id="drill",     name="Forage planétaire",  icon="🌋")],
+    "factory": [dict(id="assembly",  name="Chaîne de montage",  icon="⚙"),
+                dict(id="robot",     name="Usine robotisée",    icon="🤖")],
+    "bank":    [dict(id="stock",     name="Bourse",             icon="💹"),
+                dict(id="treasury",  name="Trésor royal",       icon="👑")],
+    "lab":     [dict(id="institute", name="Institut",           icon="🔬"),
+                dict(id="accel",     name="Accélérateur",       icon="⚛")],
+    "port":    [dict(id="orbital",   name="Station orbitale",   icon="🛰"),
+                dict(id="fleet",     name="Flotte stellaire",   icon="🛸")],
+    "portal":  [dict(id="vortex",    name="Vortex",             icon="🌪"),
+                dict(id="nexus",     name="Nexus",              icon="💫")],
+    "star":    [dict(id="dyson",     name="Sphère de Dyson",    icon="🌞"),
+                dict(id="galactic",  name="Forge galactique",   icon="🌟")],
+}
+
+
+def _forms():
+    forms = {}
+    for b in BUILDINGS:
+        forms[b["id"]] = dict(id=b["id"], name=b["name"], icon=b["icon"], color=b["color"],
+                              family=b["id"], tier=0)
+        for t, e in enumerate(EVOLUTIONS.get(b["id"], []), start=1):
+            r, g, bl = (int(b["color"][k:k + 2], 16) for k in (1, 3, 5))
+            f = 0.85 if t == 1 else 0.7       # plus sombre à chaque palier
+            color = "#%02x%02x%02x" % (int(r * f), int(g * f), int(bl * f))
+            forms[e["id"]] = dict(e, color=color, family=b["id"], tier=t)
+    return forms
+
+
+FORMS = _forms()              # id de forme -> nom, icône, couleur, famille, palier
+
 PERKS = [
     dict(id="prod",    icon="⚡", name="Productivité", desc="+25 % de revenus",          base=1, growth=2, max=None),
     dict(id="start",   icon="💰", name="Capital",      desc="Argent de départ x10",      base=1, growth=2, max=8),
@@ -85,6 +130,11 @@ SAME_TYPE = {
     "star":   (-0.15, "Surchauffe"),
     "nebula": (0.50, "Amas"),
     "multi":  (-0.50, "Paradoxe"),
+    # formes évoluées (le bâtiment qui reçoit décide)
+    "assembly": (0.50, "Production en série"),
+    "stock":    (0.30, "Place financière"),
+    "dyson":    (0.10, "Essaim"),
+    "galactic": (0.25, "Constellation"),
 }
 
 # Types différents : (bâtiment qui reçoit, voisin) -> (bonus, nom). Un bonus négatif est un malus.
@@ -106,10 +156,35 @@ PAIR_RULES = {
     ("*", "hole"):        (-0.40, "Gravité"),
     ("nebula", "star"):   (0.50, "Pouponnière"),
     ("multi", "*"):       (0.30, "Convergence"),
+
+    # --- Formes évoluées ---
+    # Une règle sur une forme passe avant celle de sa famille : ("ranch", "factory") remplace
+    # ("farm", "factory"). Sans règle propre, une forme hérite de celles de sa famille.
+    ("ranch", "factory"):   (0.10, "Fourrage"),          # ne craint plus l'Usine...
+    ("bank", "ranch"):      (-0.20, "Odeurs"),           # ...mais gêne la Banque
+    ("agro", "factory"):    (0.40, "Agro-industrie"),
+    ("agro", "bank"):       (0.30, "Subventions"),
+    ("saw", "agro"):        (-0.20, "Déforestation"),
+    ("bank", "carpentry"):  (0.20, "Mobilier de luxe"),
+    ("luthier", "lab"):     (0.40, "Acoustique"),
+    ("luthier", "factory"): (-0.30, "Bruit"),
+    ("bank", "diamond"):    (0.50, "Joyaux"),
+    ("drill", "factory"):   (0.60, "Extraction lourde"),
+    ("*", "drill"):         (-0.15, "Séismes"),
+    ("farm", "robot"):      (0.0, "Usine propre"),       # plus de pollution
+    ("robot", "lab"):       (0.50, "Automatisation"),
+    ("*", "treasury"):      (0.10, "Mécénat royal"),
+    ("institute", "mine"):  (0.0, "Isolation"),          # plus de vibrations
+    ("institute", "port"):  (0.40, "Programme spatial"),
+    ("*", "accel"):         (-0.10, "Radiations"),
+    ("orbital", "star"):    (0.50, "Orbite solaire"),
+    ("fleet", "*"):         (0.20, "Escorte"),
+    ("*", "nexus"):         (-0.10, "Instabilité"),
+    ("galactic", "hole"):   (0.50, "Disque d'accrétion"),
 }
 
-# Bonus à toute la barre, par exemplaire posé : bâtiment -> (bonus, nom).
-AURAS = {"lab": (0.05, "Recherche")}
+# Bonus à toute la barre, par exemplaire posé : forme ou famille -> (bonus, nom).
+AURAS = {"lab": (0.05, "Recherche"), "accel": (0.10, "Recherche avancée")}
 
-# Copie une part des revenus de base des voisins (hors autres copieurs) : bâtiment -> (part, nom).
-COPY_RULES = {"portal": (0.20, "Écho")}
+# Copie une part des revenus de base des voisins (hors autres copieurs) : forme ou famille -> (part, nom).
+COPY_RULES = {"portal": (0.20, "Écho"), "vortex": (0.30, "Écho"), "nexus": (0.40, "Écho")}

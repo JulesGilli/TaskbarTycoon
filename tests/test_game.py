@@ -584,6 +584,101 @@ class CardEffectTests(unittest.TestCase):
         self.assertEqual(g.card_slots(), 4)
 
 
+def evolved(bid, t, lvl=1):
+    return {"b": bid, "lvl": lvl, "spent": 0, "t": t} if t else {"b": bid, "lvl": lvl, "spent": 0}
+
+
+def row_t(*items):
+    """row() avec des paliers : ("farm", 1) = Ranch, "saw" = Scierie de base, None = vide."""
+    g = Game()
+    g.slots = [None if it is None else (evolved(*it) if isinstance(it, tuple) else evolved(it, 0))
+               for it in items]
+    return g
+
+
+class EvolutionTests(unittest.TestCase):
+    def test_needs_level_50_and_money(self):
+        g = Game()
+        g.slots[0] = {"b": "farm", "lvl": 49, "spent": 0}
+        g.money = 1e30
+        self.assertFalse(g.can_evolve(0))
+        g.slots[0]["lvl"] = 50
+        self.assertTrue(g.can_evolve(0))
+        cost = g.evolve_cost(0)
+        self.assertAlmostEqual(cost, g.upgrade_cost(g.slots[0]) * 20)
+        g.money = cost - 1
+        self.assertFalse(g.evolve(0))
+        g.money = cost
+        self.assertTrue(g.evolve(0))
+        self.assertEqual((g.slots[0]["t"], g.slots[0]["lvl"]), (1, 1))
+        self.assertEqual(g.form(g.slots[0])["name"], "Ranch")
+        self.assertEqual(g.forms_seen, ["ranch"])
+        self.assertIn("evo_1", g.achievements)
+        self.assertAlmostEqual(g.slots[0]["spent"], cost)
+
+    def test_tier_multiplies_income_and_upgrade_cost(self):
+        base, ranch, agro = row_t("farm"), row_t(("farm", 1)), row_t(("farm", 2))
+        self.assertAlmostEqual(ranch.income(), base.income() * 10)
+        self.assertAlmostEqual(agro.income(), base.income() * 100)
+        self.assertAlmostEqual(ranch.upgrade_cost(ranch.slots[0]), base.upgrade_cost(base.slots[0]) * 2)
+        self.assertAlmostEqual(agro.upgrade_cost(agro.slots[0]), base.upgrade_cost(base.slots[0]) * 4)
+
+    def test_no_third_evolution_or_cosmic_evolution(self):
+        g = row_t(("farm", 2, 80), ("hole", 0, 80))
+        self.assertFalse(g.can_evolve(0))
+        self.assertFalse(g.can_evolve(1))
+
+    def test_form_rules_replace_family_rules(self):
+        g = row_t(("farm", 1), "factory")             # le Ranch ne craint plus l'Usine
+        self.assertEqual(g.adjacency(0), [("Fourrage", 0.10)])
+        g = row_t("bank", ("farm", 1))                # ... mais gêne la Banque
+        self.assertEqual(g.adjacency(0), [("Odeurs", -0.20)])
+        g = row_t("farm", ("factory", 2))             # Usine robotisée : plus de pollution
+        self.assertEqual(g.adjacency(0), [])
+        g = row_t("farm", ("factory", 1))             # Chaîne de montage : pollue encore
+        self.assertEqual(g.adjacency(0), [("Pollution", -0.30)])
+
+    def test_forms_inherit_family_rules(self):
+        g = row_t(("farm", 1), "saw")
+        self.assertEqual(g.adjacency(0), [("Village", 0.40)])
+        self.assertEqual(g.adjacency(1), [("Village", 0.40)])
+
+    def test_same_family_uses_the_receivers_form(self):
+        g = row_t(("star", 1), "star")
+        self.assertEqual(g.adjacency(0), [("Essaim", 0.10)])
+        self.assertEqual(g.adjacency(1), [("Surchauffe", -0.15)])
+        self.assertEqual(row_t(("bank", 1), ("bank", 1)).adjacency(0), [("Place financière", 0.30)])
+
+    def test_wildcards_auras_and_copies_of_forms(self):
+        g = row_t("farm", ("mine", 2))
+        self.assertEqual(g.adjacency(0), [("Séismes", -0.15)])
+        g = row_t("farm", ("bank", 2))
+        self.assertEqual(g.adjacency(0), [("Mécénat royal", 0.10)])
+        self.assertAlmostEqual(row_t(("lab", 2)).aura_mult(), 1.10)
+        g = row_t("farm", ("portal", 1))
+        self.assertAlmostEqual(g.copied_income(1), 0.30 * g._base_income(0))
+
+    def test_family_cards_still_apply_to_forms(self):
+        g = with_card(row_t("farm", ("factory", 1)), "filter")
+        self.assertEqual(g.adjacency(0), [])
+        g = with_card(row_t(("farm", 1)), "compost")
+        self.assertAlmostEqual(g.income(), row_t(("farm", 1)).income() * 1.2)
+
+    def test_tier_saved_and_clamped(self):
+        g = Game()
+        g.from_dict({"slots": [{"b": "farm", "lvl": 3, "t": 9}, {"b": "hole", "lvl": 3, "t": 1}],
+                     "forms_seen": ["ranch", "nope"]})
+        self.assertEqual(g.slots[0]["t"], 2)
+        self.assertNotIn("t", g.slots[1])
+        self.assertEqual(g.forms_seen, ["ranch"])
+        h = g.clone()
+        self.assertEqual(h.slots[0]["t"], 2)
+
+    def test_v5_migration(self):
+        d = savefile.migrate(dict(V1_SAVE, version=5))
+        self.assertEqual(d["forms_seen"], [])
+
+
 class TranscendTests(unittest.TestCase):
     def test_relic_gain_uses_fourth_root(self):
         g = Game()

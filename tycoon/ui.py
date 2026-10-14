@@ -12,8 +12,8 @@ from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, tas
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
 from .cards import (CARD_SLOTS, CARDS, CHESTS_PER_TRANSCEND, CMAP, LEVEL_COPIES, PITY, RARITIES,
                     RARITY_ORDER, describe)
-from .content import (AURAS, BMAP, BUILDINGS, COIN_LIFETIME, COPY_RULES, FRENZY_MULT, PERKS, PMAP,
-                      RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TRANSCEND_MIN)
+from .content import (BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS, FRENZY_MULT,
+                      PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME, TRANSCEND_MIN)
 from .game import Game
 from .util import fmt, fmt_mult, fmt_time
 
@@ -722,6 +722,7 @@ class App:
             c.bind("<Leave>", lambda e: self.set_hover(None))
             c.bind("<Button-1>", lambda e, i=i: self.on_slot_click(e, i))
             c.bind("<Shift-Button-1>", lambda e, i=i: self.on_slot_click(e, i, maxi=True))
+            c.bind("<Control-Button-1>", lambda e, i=i: self.do_evolve(i))
             c.bind("<Button-3>", lambda e, i=i: self.on_slot_right(e, i))
             self.bind_tip(c, lambda i=i: self.slot_tip(i))
             self.slot_canvases.append(c)
@@ -756,8 +757,9 @@ class App:
                           font=(UI, -round(S * 0.5)))
             self.draw_coin(c, i, x1, y1, x2, y2)
             return
-        b = BMAP[s["b"]]
+        b = g.form(s)
         col = b["color"]
+        tier = s.get("t", 0)
         cy = (y1 + y2) / 2
         # liens de voisinage : vert = bonus, rouge = malus, orange = l'un gagne et l'autre perd
         lh = max(2, round(S * 0.07))
@@ -766,8 +768,16 @@ class App:
             if link:
                 c.create_rectangle(xa, cy - lh, xb, cy + lh, fill=link, outline="")
         fill = shade(col, 1.25) if (hover or flash_col == GREEN) else col
-        rrect(c, x1, y1, x2, y2, r, fill=fill,
-              outline=flash_col if flash_col == RED else shade(col, 1.5), width=2 if flash_col == RED else 1)
+        evolve_ready = g.can_evolve(i) and g.money >= g.evolve_cost(i)
+        if flash_col == RED:
+            outline, width = RED, 2
+        elif evolve_ready:      # évolution payable : contour violet qui pulse
+            outline, width = (VIOLET if self.pulse else shade(VIOLET, 0.7)), 2
+        elif tier >= 2:
+            outline, width = GOLD, 2
+        else:
+            outline, width = shade(col, 1.5), 1
+        rrect(c, x1, y1, x2, y2, r, fill=fill, outline=outline, width=width)
         c.create_text((x1 + x2) / 2, cy - S * 0.07, text=b["icon"], fill="white",
                       font=(EMOJI, -round(S * 0.46)))
         lvl = str(s["lvl"])
@@ -781,6 +791,10 @@ class App:
         if g.money >= g.upgrade_cost(s):
             dr = max(3, round(S * 0.09))
             c.create_oval(x2 - 2 * dr - 1, y1 + 1, x2 - 1, y1 + 2 * dr + 1, fill=GREEN, outline=BG)
+        if tier:                # un ★ par évolution, en haut à gauche
+            pf = (UIB, -round(S * 0.22))
+            c.create_text(x1 + 3, y1 + 1, anchor="nw", text="★" * tier, fill="#000000", font=pf)
+            c.create_text(x1 + 2, y1, anchor="nw", text="★" * tier, fill=GOLD, font=pf)
         self.draw_coin(c, i, x1, y1, x2, y2)
 
     def draw_coin(self, c, i, x1, y1, x2, y2):
@@ -807,10 +821,11 @@ class App:
             return None
         a, b = link
         # le Portail profite toujours de ses voisins (il copie leurs revenus)
-        if g.slots[i]["b"] in COPY_RULES and g.slots[j]["b"] not in COPY_RULES:
-            a += COPY_RULES[g.slots[i]["b"]][0]
-        if g.slots[j]["b"] in COPY_RULES and g.slots[i]["b"] not in COPY_RULES:
-            b += COPY_RULES[g.slots[j]["b"]][0]
+        ci, cj = g.copy_part(g.slots[i]), g.copy_part(g.slots[j])
+        if ci and not cj:
+            a += ci
+        if cj and not ci:
+            b += cj
         if a == 0 and b == 0:
             return None
         if a >= 0 and b >= 0:
@@ -954,24 +969,26 @@ class App:
                     "Les voisins directs se renforcent ou se gênent :\n"
                     "le menu de construction montre l'effet ici.\n"
                     "Clic droit sur la poignée ⋮ → Guide des voisins")
-        b = BMAP[s["b"]]
+        b = g.form(s)
         adj = g.adjacency(i)
         nm = g.next_milestone(s["lvl"])
-        lines = [f"{b['icon']}  {b['name']} — niveau {s['lvl']}",
+        tier = s.get("t", 0)
+        lines = [f"{b['icon']}  {b['name']} — niveau {s['lvl']}"
+                 + (f"   ({'★' * tier} évolution de {BMAP[s['b']]['name']})" if tier else ""),
                  f"Revenu : {fmt(g.slot_income(i))}/s"]
         if adj:
             total = {}
             for label, p in adj:
                 total[label] = total.get(label, 0) + p
             lines.append("Voisinage : " + ", ".join(f"{p * 100:+.0f} % {label}" for label, p in total.items()))
-        if s["b"] in COPY_RULES:
-            part, name = COPY_RULES[s["b"]]
+        part = g.copy_part(s)
+        if part:
             extra = g.copied_income(i) * g.aura_mult() * g.mult()
-            lines.append(f"{name} : copie {part * 100:g} % de ses voisins (+{fmt(extra)}/s)")
+            lines.append(f"Écho : copie {part * 100:g} % de ses voisins (+{fmt(extra)}/s)")
         if g.aura_mult() > 1:
             lines.append(f"Recherche (toute la barre) : +{(g.aura_mult() - 1) * 100:.0f} %")
-        if s["b"] in AURAS:
-            lines.append(f"Donne +{AURAS[s['b']][0] * 100:g} % à toute la barre")
+        if g.aura(s):
+            lines.append(f"Donne +{g.aura(s) * 100:g} % à toute la barre")
         boost = g.card_value("boost", s["b"])
         if boost:
             lines.append(f"Carte : +{boost * 100:.0f} %")
@@ -980,6 +997,12 @@ class App:
             lines.append(f"🏛 Pierre angulaire : +{corner * 100:.0f} %")
         if nm:
             lines.append(f"Revenu x2 au niveau {nm}")
+        nxt = g.next_form(s)
+        if nxt and g.can_evolve(i):
+            lines.append(f"🦋 Évolution possible : {nxt['icon']} {nxt['name']} — {fmt(g.evolve_cost(i))}"
+                         "   (Ctrl+clic)")
+        elif nxt:
+            lines.append(f"🦋 Évolution au niveau {EVOLVE_LEVEL} : {nxt['icon']} {nxt['name']}")
         lines += ["", f"Clic : améliorer — {fmt(g.upgrade_cost(s))}",
                   "Maj+clic : améliorer au max   ·   Clic droit : options"]
         return "\n".join(lines)
@@ -1044,7 +1067,7 @@ class App:
         elif effect == "jackpot":
             text, color = f"💰  Jackpot !  +{fmt(value)}", GOLD
         elif effect == "helper":
-            b = BMAP[g.slots[i]["b"]]
+            b = g.form(g.slots[i])
             text, color = f"🛠  Coup de main :  {b['icon']} {b['name']} +{value} niveaux", GREEN
         elif effect == "chest":
             text, color = "🎁  Coffre de plans !  (onglet 🎴 Cartes)", "#ffb340"
@@ -1129,10 +1152,22 @@ class App:
     def building_menu(self, e, i):
         g = self.g
         s = g.slots[i]
-        b = BMAP[s["b"]]
+        b = g.form(s)
         m = self.new_menu()
         m.add_command(label=f"{b['icon']}  {b['name']} — niveau {s['lvl']}", state="disabled")
         m.add_separator()
+        nxt = g.next_form(s)
+        if nxt:
+            if g.can_evolve(i):
+                ecost = g.evolve_cost(i)
+                m.add_command(label=f"🦋  Faire évoluer en {nxt['icon']} {nxt['name']}  (revenu de base x{TIER_INCOME},"
+                                    " niveau 1)", accelerator=fmt(ecost),
+                              state="normal" if g.money >= ecost else "disabled",
+                              command=lambda: self.do_evolve(i))
+            else:
+                m.add_command(label=f"🦋  Évolution au niveau {EVOLVE_LEVEL} : {nxt['icon']} {nxt['name']}",
+                              state="disabled")
+            m.add_separator()
         cost = g.upgrade_cost(s)
         m.add_command(label="⬆  Améliorer", accelerator=fmt(cost),
                       state="normal" if g.money >= cost else "disabled",
@@ -1212,6 +1247,23 @@ class App:
         self.set_flash(i, GREEN if self.g.upgrade(i, n) else RED)
         self.refresh_ui()
 
+    def do_evolve(self, i):
+        g = self.g
+        if i >= len(g.slots) or not g.slots[i]:
+            return "break"
+        before = g.form(g.slots[i])
+        new_form = not g.next_form(g.slots[i]) or g.next_form(g.slots[i])["id"] not in g.forms_seen
+        if g.evolve(i):
+            after = g.form(g.slots[i])
+            self.set_flash(i, GREEN)
+            self.toast(f"🦋  {before['icon']} {before['name']}  →  {after['icon']} {after['name']} !"
+                       f"   Revenu de base x{TIER_INCOME}" + ("   ·   nouvelle forme !" if new_form else ""),
+                       5000, VIOLET, urgent=True)
+        else:
+            self.set_flash(i, RED)
+        self.refresh_ui()
+        return "break"
+
     def do_swap(self, i, j):
         self.g.swap(i, j)
         self.set_flash(j, GREEN)
@@ -1242,28 +1294,38 @@ class App:
         self.refresh_ui()
 
     # ----- guide des voisins -----
-    def guide_effects(self, bid):
-        """Effets reçus par bid de chaque voisin, cartes équipées comprises : liste de (texte, couleur)."""
+    def guide_effects(self, fid):
+        """Effets reçus par la forme fid de chaque voisin, cartes comprises : liste de (texte, couleur)."""
         g = self.g
-        b = BMAP[bid]
+        fam = FORMS[fid]["family"]
         out = []
-        same = sum(p for _, p in g.neighbor_effects(bid, bid))
+        same = sum(p for _, p in g.neighbor_effects(fid, fid))
         if same:
-            out.append((same, f"{same * 100:+.0f} % {b['icon']} {b['name']}"))
-        wild = g.rule_value((bid, "*"))
+            out.append((same, f"{same * 100:+.0f} % {FORMS[fid]['icon']} même famille"))
+        wild = g.wildcard(fid)
         if wild:
             out.append((wild, f"{wild * 100:+.0f} % par voisin différent"))
         for nb in BUILDINGS:
-            if nb["id"] == bid or not g.building_unlocked(nb["id"]):
+            if nb["id"] == fam or not g.building_unlocked(nb["id"]):
                 continue
-            v = sum(p for _, p in g.neighbor_effects(bid, nb["id"])) - wild
-            if abs(v) > 1e-9:
-                out.append((v, f"{v * 100:+.0f} % {nb['icon']} {nb['name']}"))
+            base = sum(p for _, p in g.neighbor_effects(fid, nb["id"])) - wild
+            if abs(base) > 1e-9:
+                out.append((base, f"{base * 100:+.0f} % {nb['icon']} {nb['name']}"))
+            for nf in g.forms_seen:     # une forme voisine qui change la donne
+                if FORMS[nf]["family"] != nb["id"]:
+                    continue
+                v = sum(p for _, p in g.neighbor_effects(fid, nf)) - wild
+                if abs(v - base) > 1e-9:
+                    out.append((v, f"{v * 100:+.0f} % {FORMS[nf]['icon']} {FORMS[nf]['name']}"))
         rows = [(t, GREEN if p > 0 else RED) for p, t in out]
-        if bid in AURAS:
-            rows.append((f"+{AURAS[bid][0] * 100:g} % à toute la barre", INFO))
-        if bid in COPY_RULES:
-            rows.append((f"copie {(COPY_RULES[bid][0] + g.card_value('copy')) * 100:g} % de ses voisins", INFO))
+        inflicted = g.wildcard(fid, receiving=False)
+        if inflicted:
+            rows.append((f"{inflicted * 100:+.0f} % à chacun de ses voisins", GREEN if inflicted > 0 else RED))
+        probe = {"b": fam, "lvl": 1, "t": FORMS[fid]["tier"]}
+        if g.aura(probe):
+            rows.append((f"+{g.aura(probe) * 100:g} % à toute la barre", INFO))
+        if g.copy_part(probe):
+            rows.append((f"copie {g.copy_part(probe) * 100:g} % de ses voisins", INFO))
         return rows
 
     def show_guide(self):
@@ -1287,20 +1349,39 @@ class App:
         close.bind("<Button-1>", lambda e: self.close_guide())
         tk.Label(body, text="Ce que chaque bâtiment reçoit de ses voisins directs (gauche et droite).\n"
                             "Les effets s'additionnent.  Sur la barre : trait vert = bonus, rouge = malus,\n"
-                            "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné."
+                            "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné.\n"
+                            f"Les formes évoluées (★) apparaissent ici une fois découvertes "
+                            f"({len(self.g.forms_seen)}/{len(FORMS) - len(BUILDINGS)})."
                             + ("\nCartes équipées comprises : " + ", ".join(
                                 f"{CMAP[c]['icon']} {CMAP[c]['name']}" for c in self.g.equipped)
                                if self.g.equipped else ""),
                  font=f(11), fg=MUTED, bg=BG, justify="left").pack(anchor="w", pady=(round(4 * s), round(8 * s)))
         grid = tk.Frame(body, bg=BG)
         grid.pack(fill="x")
-        for r, b in enumerate(BUILDINGS):
+        rows = []
+        for b in BUILDINGS:
+            rows.append(b["id"])
+            rows += [e["id"] for e in EVOLUTIONS.get(b["id"], []) if e["id"] in self.g.forms_seen]
+        for r, fid in enumerate(rows):
+            b = FORMS[fid]
             pady = round(2 * s)
+            if b["tier"]:       # forme évoluée découverte : sous sa famille, en retrait
+                tk.Label(grid, text=b["icon"], font=(EMOJI, -round(14 * s)), fg="white", bg=b["color"],
+                         width=2).grid(row=r, column=0, padx=(round(14 * s), round(8 * s)), pady=pady, sticky="e")
+                tk.Label(grid, text="★" * b["tier"] + " " + b["name"], font=f(12, True), fg=GOLD, bg=BG) \
+                    .grid(row=r, column=1, sticky="w", padx=(0, round(12 * s)))
+                eff = tk.Frame(grid, bg=BG)
+                eff.grid(row=r, column=2, sticky="w")
+                for k, (text, color) in enumerate(self.guide_effects(fid)):
+                    if k:
+                        tk.Label(eff, text="·", font=f(11), fg=MUTED, bg=BG).pack(side="left", padx=round(4 * s))
+                    tk.Label(eff, text=text, font=f(11), fg=color, bg=BG).pack(side="left")
+                continue
             if not self.g.building_unlocked(b["id"]):
                 tk.Label(grid, text="🔒", font=(EMOJI, -round(16 * s)), fg=MUTED, bg=BG) \
                     .grid(row=r, column=0, padx=(0, round(8 * s)), pady=pady)
                 tk.Label(grid, text="???", font=f(13, True), fg=MUTED, bg=BG).grid(row=r, column=1, sticky="w")
-                tk.Label(grid, text=f"Transcendance n°{b['transcend']}", font=f(12), fg=MUTED, bg=BG) \
+                tk.Label(grid, text=f"Transcendance n°{BMAP[fid]['transcend']}", font=f(12), fg=MUTED, bg=BG) \
                     .grid(row=r, column=2, sticky="w")
                 continue
             tk.Label(grid, text=b["icon"], font=(EMOJI, -round(16 * s)), fg="white", bg=b["color"],

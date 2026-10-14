@@ -110,10 +110,22 @@ Règles dans `content.py` (`SAME_TYPE`, `PAIR_RULES`, `AURAS`, `COPY_RULES`). Ef
 Idées pour la suite : portée 2 (relique « Pont »), règles modifiées par les biomes et les évolutions,
 aperçu en direct de l'effet d'un déplacement.
 
-### 2.2 Évolutions de bâtiments
-Au niveau 50, un bâtiment peut **évoluer** (Ferme → Ranch → Agro-empire) : nouvelle icône,
-revenu de base x10, niveau remis à 1, et **ses règles de voisinage changent** (le Ranch ne craint
-plus l'Usine mais gêne la Banque…). 3 tiers × 9 bâtiments = 27 pièces de puzzle.
+### ✅ 2.2 Évolutions de bâtiments (faites)
+Au niveau 50, un bâtiment peut **évoluer** 2 fois : 9 familles × 2 = **18 formes** (`EVOLUTIONS` dans `content.py`).
+- Coût : 20 x la prochaine amélioration. Effet : revenu de base **x10**, niveau remis à 1,
+  améliorations x2 plus chères par palier. Les évolutions repartent à zéro à chaque renaissance.
+- La forme garde sa famille (succès, cartes et achats la comptent toujours comme une Ferme…)
+  mais **ses règles de voisinage changent** : une règle propre à la forme passe avant celle de la
+  famille, sinon elle hérite. Ex. Ranch : ne craint plus l'Usine (+10 % Fourrage) mais gêne la Banque
+  (−20 % Odeurs) ; Usine robotisée : ne pollue plus ; Bourse : plus de Concurrence ; Sphère de Dyson :
+  plus de Surchauffe ; Forage planétaire et Accélérateur : malus à tous leurs voisins ; Trésor royal :
+  bonus à tous ses voisins ; Vortex/Nexus : copient 30/40 %.
+- Barre : ★ par palier, contour violet quand l'évolution est payable, Ctrl+clic pour évoluer,
+  entrée dans le menu clic droit, infobulle avec la prochaine forme.
+- Guide : les formes découvertes s'affichent sous leur famille. 4 succès « Évolutions ». Sauvegarde v6.
+
+Idées : évolutions des bâtiments cosmiques, cartes propres aux formes évoluées, évolutions gardées
+par une relique.
 
 ### 2.3 Nouveaux bâtiments de fin de partie
 Débloqués après X renaissances : Trou noir 🕳 (malus à ses deux voisins, énorme revenu),
@@ -175,7 +187,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 2. ~~Phase 0.5 : Transcendance~~ ✅
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
-5. Évolutions, biomes, automatisation
+5. ~~Évolutions~~ ✅ · **Biomes**, automatisation
 6. Défis, confort
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`

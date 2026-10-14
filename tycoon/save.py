@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 
-SAVE_VERSION = 5
+SAVE_VERSION = 6
 
 
 def save_dir():
@@ -59,7 +59,13 @@ def _v4_to_v5(d):
     return d
 
 
-MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5}
+def _v5_to_v6(d):
+    """v6 : évolutions de bâtiments (palier "t" dans les cases, formes découvertes)."""
+    d.setdefault("forms_seen", [])
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6}
 
 
 def migrate(d):

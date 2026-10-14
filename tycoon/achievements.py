@@ -6,12 +6,12 @@ tant qu'il n'est pas débloqué. Les conditions sont vérifiées après chaque a
 import time
 
 from .cards import CARDS, CMAP
-from .content import BMAP, BUILDINGS, PMAP
+from .content import BMAP, BUILDINGS, EVOLUTIONS, FORMS, PMAP
 from .util import fmt
 
 ACH_BONUS = 0.02
 
-CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Voisinage", "Renaissance",
+CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Évolutions", "Voisinage", "Renaissance",
               "Transcendance", "Boutiques", "Clics", "Pièces", "Cartes", "Temps", "Secrets"]
 
 BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
@@ -97,6 +97,15 @@ for v, name in [(10, "Premier palier"), (25, "Spécialisation"), (50, "Maîtrise
                 (200, "Mythe")]:
     _add("Niveaux", "⬆", f"level_{v}", name, f"Monter un bâtiment au niveau {v}",
          lambda g, v=v: g.stats["max_level"] >= v)
+
+# Évolutions
+_add("Évolutions", "🦋", "evo_1", "Métamorphose", "Faire évoluer un bâtiment",
+     lambda g: g.stats["evolutions"] >= 1)
+_add("Évolutions", "🦋", "evo_tier2", "Apogée", "Atteindre la 2ᵉ évolution d'un bâtiment",
+     lambda g: any(FORMS[f]["tier"] >= 2 for f in g.forms_seen))
+_add("Évolutions", "🧬", "evo_25", "Darwin", "Faire 25 évolutions", lambda g: g.stats["evolutions"] >= 25)
+_add("Évolutions", "📖", "evo_all", "Bestiaire", "Découvrir les 18 formes évoluées",
+     lambda g: len(g.forms_seen) >= sum(len(v) for v in EVOLUTIONS.values()))
 
 # Voisinage
 _add("Voisinage", "🤝", "pair_village", "Village", f"Poser une {BMAP['farm']['name']} à côté d'une Scierie",

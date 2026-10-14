@@ -9,9 +9,11 @@ from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
 from .cards import (CARD_SLOTS, CARDS, CHEST_INCOME_SECONDS, CHEST_MIN_PRICE, CHEST_PRICE_GROWTH,
                     CHESTS_PER_TRANSCEND, CMAP, PITY, RARITIES, RARITY_ORDER, level_for)
 from .content import (AURAS, BASE_SLOTS, BMAP, COIN_EFFECTS, COIN_INTERVAL, COIN_LIFETIME,
-                      COPY_RULES, FRENZY_MULT, FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS,
-                      MILESTONES, OFFLINE_CAP, PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP,
-                      SAME_TYPE, SAME_TYPE_BONUS, SHOOTING_STAR, STAR_BONUS, STAR_UNIT, TRANSCEND_MIN)
+                      COPY_RULES, EVOLUTIONS, EVOLVE_COST, EVOLVE_LEVEL, FORMS, FRENZY_MULT,
+                      FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS, MILESTONES, OFFLINE_CAP,
+                      PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE, SAME_TYPE_BONUS,
+                      SHOOTING_STAR, STAR_BONUS, STAR_UNIT, TIER_INCOME, TIER_UPGRADE_COST,
+                      TRANSCEND_MIN)
 
 STAT_DEFAULTS = dict(
     play_time=0.0,          # secondes passées avec le jeu ouvert
@@ -37,6 +39,7 @@ STAT_DEFAULTS = dict(
     chests_opened=0,
     chests_bought=0,
     cards_crafted=0,
+    evolutions=0,
 )
 
 # Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
@@ -45,6 +48,7 @@ STAT_DEFAULTS = dict(
 #   transcend(gain, stars)              relic(rid, level)   achievement(aid)
 #   coin_spawn(i)  coin(i, effect, value)  coin_missed(i)
 #   chests(count, source)  card(cid, level, new, fragments)  equip(cid, on)
+#   evolve(i, form, tier)
 
 
 class Game:
@@ -77,6 +81,7 @@ class Game:
         self.fragments = 0          # 🔹 pour fabriquer des cartes
         self.pity = 0               # coffres ouverts depuis le dernier épique ou mieux
         self.chests_bought_run = 0  # achats de coffres dans la partie en cours (fait monter le prix)
+        self.forms_seen = []        # formes évoluées déjà obtenues (affichées dans le guide)
         self.stats = dict(STAT_DEFAULTS)
         # Pièce dorée et effets temporaires : ne sont pas sauvegardés
         self.coin = None            # {"slot": i, "left": secondes restantes}
@@ -133,7 +138,7 @@ class Game:
 
     # ----- succès -----
     ACH_EVENTS = ("build", "upgrade", "sell", "swap", "slot", "click", "rebirth", "perk",
-                  "offline", "transcend", "relic", "coin", "coin_missed", "card", "equip")
+                  "offline", "transcend", "relic", "coin", "coin_missed", "card", "equip", "evolve")
 
     def _register_achievements(self):
         # enregistrés après les statistiques : elles sont déjà à jour quand on vérifie
@@ -223,14 +228,76 @@ class Game:
 
     def upgrade_cost(self, s, lvl=None):
         lvl = s["lvl"] if lvl is None else lvl
-        return BMAP[s["b"]]["cost"] * 0.6 * 1.2 ** lvl * self.discount()
+        return (BMAP[s["b"]]["cost"] * 0.6 * 1.2 ** lvl * self.discount()
+                * TIER_UPGRADE_COST ** s.get("t", 0))
+
+    # ----- évolutions -----
+    @staticmethod
+    def form_id(s):
+        """Forme actuelle d'une case : la famille au palier 0, sinon la forme évoluée."""
+        t = s.get("t", 0)
+        return EVOLUTIONS[s["b"]][t - 1]["id"] if t else s["b"]
+
+    def form(self, s):
+        return FORMS[self.form_id(s)]
+
+    @staticmethod
+    def next_form(s):
+        evo = EVOLUTIONS.get(s["b"], [])
+        t = s.get("t", 0)
+        return FORMS[evo[t]["id"]] if t < len(evo) else None
+
+    def can_evolve(self, i):
+        s = self.slots[i]
+        return bool(s) and self.next_form(s) is not None and s["lvl"] >= EVOLVE_LEVEL
+
+    def evolve_cost(self, i):
+        return self.upgrade_cost(self.slots[i]) * EVOLVE_COST
+
+    def evolve(self, i):
+        """Fait évoluer la case i : nouvelle forme, revenu de base x10, retour au niveau 1."""
+        if not self.can_evolve(i):
+            return False
+        cost = self.evolve_cost(i)
+        if self.money < cost:
+            return False
+        s = self.slots[i]
+        self.money -= cost
+        s["spent"] += cost
+        s["t"] = s.get("t", 0) + 1
+        s["lvl"] = 1
+        fid = self.form_id(s)
+        if fid not in self.forms_seen:
+            self.forms_seen.append(fid)
+        self._inc("evolutions")
+        self.emit("evolve", i=i, form=fid, tier=s["t"])
+        return True
 
     # ----- voisinage -----
-    def neighbor_effects(self, bid, nb):
-        """Effets qu'un voisin de type nb a sur un bâtiment de type bid : liste de (nom, bonus)."""
-        if bid == nb:
-            pct, name = SAME_TYPE.get(bid, (SAME_TYPE_BONUS, "Synergie"))
-            card = self._card_rule((bid, bid))
+    @staticmethod
+    def _chain(fid):
+        """Forme puis famille : une règle propre à la forme passe avant celle de la famille."""
+        fam = FORMS[fid]["family"]
+        return (fid, fam) if fam != fid else (fid,)
+
+    def _lookup(self, keys):
+        """Première règle (carte d'abord) trouvée parmi les clés : (bonus, nom) ou None."""
+        for key in keys:
+            card = self._card_rule(key)
+            if card:
+                return card
+            rule = PAIR_RULES.get(key)
+            if rule:
+                return rule
+        return None
+
+    def neighbor_effects(self, a, b):
+        """Effets qu'un voisin de forme b a sur un bâtiment de forme a : liste de (nom, bonus).
+        Les familles marchent aussi (une famille est la forme de palier 0)."""
+        fa, fb = FORMS[a]["family"], FORMS[b]["family"]
+        if fa == fb:
+            pct, name = SAME_TYPE.get(a, SAME_TYPE.get(fa, (SAME_TYPE_BONUS, "Synergie")))
+            card = self._card_rule((fa, fa))
             if card:
                 pct, name = card
             out = [(name, pct)] if pct else []
@@ -238,24 +305,17 @@ class Game:
             if extra:
                 out.append(("Grand architecte", extra))
             return out
-        out = []
-        for key in ((bid, nb), (bid, "*"), ("*", nb)):
-            card = self._card_rule(key)
-            rule = PAIR_RULES.get(key)
-            if card:
-                if card[0]:
-                    out.append((card[1], card[0]))
-            elif rule:
-                out.append((rule[1], rule[0]))
-        return out
+        ca, cb = self._chain(a), self._chain(b)
+        found = [self._lookup([(x, y) for x in ca for y in cb]),
+                 self._lookup([(x, "*") for x in ca]),
+                 self._lookup([("*", y) for y in cb])]
+        return [(r[1], r[0]) for r in found if r and r[0]]
 
-    def rule_value(self, key):
-        """Valeur effective d'une règle de paire (carte comprise), 0 si elle n'existe pas."""
-        card = self._card_rule(key)
-        if card:
-            return card[0]
-        rule = PAIR_RULES.get(key)
-        return rule[0] if rule else 0.0
+    def wildcard(self, fid, receiving=True):
+        """Bonus « n'importe quel voisin » reçu (receiving) ou infligé par cette forme."""
+        keys = [(x, "*") for x in self._chain(fid)] if receiving else [("*", x) for x in self._chain(fid)]
+        r = self._lookup(keys)
+        return r[0] if r else 0.0
 
     def _neighbors(self, i):
         """Voisins occupés de la case i (le Pont saute une case vide)."""
@@ -274,10 +334,10 @@ class Game:
 
     def adjacency(self, i):
         """Effets de voisinage sur la case i : liste de (nom, bonus), bonus négatif = malus."""
-        bid = self.slots[i]["b"]
+        fid = self.form_id(self.slots[i])
         out = []
         for j in self._neighbors(i):
-            out += self.neighbor_effects(bid, self.slots[j]["b"])
+            out += self.neighbor_effects(fid, self.form_id(self.slots[j]))
         return out
 
     def adjacency_mult(self, i):
@@ -298,12 +358,25 @@ class Game:
         a, b = self.slots[i], self.slots[j]
         if not a or not b:
             return None
-        return (sum(p for _, p in self.neighbor_effects(a["b"], b["b"])),
-                sum(p for _, p in self.neighbor_effects(b["b"], a["b"])))
+        fa, fb = self.form_id(a), self.form_id(b)
+        return (sum(p for _, p in self.neighbor_effects(fa, fb)),
+                sum(p for _, p in self.neighbor_effects(fb, fa)))
+
+    def _rule_of(self, table, s):
+        """Règle d'une table (AURAS, COPY_RULES) pour la forme, sinon pour la famille."""
+        return table.get(self.form_id(s)) or table.get(s["b"])
+
+    def aura(self, s):
+        r = self._rule_of(AURAS, s)
+        return r[0] if r else 0.0
+
+    def copy_part(self, s):
+        r = self._rule_of(COPY_RULES, s)
+        return r[0] + self.card_value("copy") if r else 0.0
 
     def aura_mult(self):
         """Bonus appliqué à toute la barre (Laboratoires...)."""
-        return 1 + sum(AURAS[s["b"]][0] for s in self.slots if s and s["b"] in AURAS)
+        return 1 + sum(self.aura(s) for s in self.slots if s)
 
     @staticmethod
     def milestone_mult(lvl):
@@ -316,16 +389,16 @@ class Game:
     def _base_income(self, i):
         """Revenu d'une case avec son voisinage, avant aura, copie et multiplicateurs globaux."""
         s = self.slots[i]
-        return (BMAP[s["b"]]["inc"] * s["lvl"] * self.milestone_mult(s["lvl"]) * self.adjacency_mult(i)
-                * (1 + self.card_value("boost", s["b"])))
+        return (BMAP[s["b"]]["inc"] * TIER_INCOME ** s.get("t", 0) * s["lvl"] * self.milestone_mult(s["lvl"])
+                * self.adjacency_mult(i) * (1 + self.card_value("boost", s["b"])))
 
     def copied_income(self, i):
         """Part de revenu copiée sur les voisins (Portail), avant multiplicateurs globaux."""
-        rule = COPY_RULES.get(self.slots[i]["b"])
-        if not rule:
+        part = self.copy_part(self.slots[i])
+        if not part:
             return 0.0
-        return (rule[0] + self.card_value("copy")) * sum(self._base_income(j) for j in self._neighbors(i)
-                             if self.slots[j]["b"] not in COPY_RULES)
+        return part * sum(self._base_income(j) for j in self._neighbors(i)
+                          if not self._rule_of(COPY_RULES, self.slots[j]))
 
     def slot_income(self, i):
         if not self.slots[i]:
@@ -731,7 +804,7 @@ class Game:
                     relic_perks=self.relic_perks, transcendences=self.transcendences,
                     achievements=self.achievements, cards=self.cards, equipped=self.equipped,
                     chests=self.chests, fragments=self.fragments, pity=self.pity,
-                    chests_bought_run=self.chests_bought_run)
+                    chests_bought_run=self.chests_bought_run, forms_seen=self.forms_seen)
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -752,11 +825,15 @@ class Game:
         self.fragments = int(d.get("fragments", 0))
         self.pity = int(d.get("pity", 0))
         self.chests_bought_run = int(d.get("chests_bought_run", 0))
+        self.forms_seen = [f for f in (d.get("forms_seen") or []) if f in FORMS]
         slots = []
         for s in d.get("slots", [])[:self.max_slots()]:
             if isinstance(s, dict) and s.get("b") in BMAP:
-                slots.append({"b": s["b"], "lvl": max(1, int(s.get("lvl", 1))),
-                              "spent": float(s.get("spent", 0))})
+                slot = {"b": s["b"], "lvl": max(1, int(s.get("lvl", 1))), "spent": float(s.get("spent", 0))}
+                t = min(int(s.get("t", 0)), len(EVOLUTIONS.get(s["b"], [])))
+                if t > 0:
+                    slot["t"] = t
+                slots.append(slot)
             else:
                 slots.append(None)
         self.slots = slots or [None] * BASE_SLOTS
