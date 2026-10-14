@@ -260,7 +260,36 @@ Corrigé au passage : survoler une icône de succès changeait la hauteur du pan
 sous la souris et faisait boucler le survol. Zones de description à hauteur fixe, panneau qui ne
 rétrécit plus tant qu'il est ouvert, position horizontale figée à l'ouverture.
 
-### 4.4 Reste à faire
+### ✅ 4.4 Lisibilité : hiérarchie et code couleur (faits)
+Un seul système visuel partout, défini dans `tycoon/theme.py` (couleurs, polices, composants).
+
+| Couleur | Sens |
+|---|---|
+| 🟡 or | argent (montants, prix abordables) |
+| 🟢 vert | gain, bonus, ce qui aide |
+| 🔴 rouge | malus, perte, refus, trop cher |
+| ⭐ jaune étoile | étoiles, renaissance |
+| 🟣 violet | évolutions, reliques, transcendance |
+| 🟠 orange | coffres, cartes, chance (frénésie) |
+| 🔵 bleu clair | information, nouveautés, effets sur toute la barre |
+| 🩷 corail | défis |
+| 🔷 bleu vif | bouton d'achat « neutre » |
+
+- Même hiérarchie dans chaque fenêtre : titre > **chiffre clé en gros** > lignes « libellé gris /
+  valeur colorée » > progression > touches (pastilles « Clic », « Maj+clic »…).
+- Infobulles structurées (`RichTip`) : bâtiment (revenu et part de la production, modificateurs
+  un par ligne, palier suivant en jauge, évolution, commandes), argent, étoile, pièce, case vide.
+- Panneau refait (`tycoon/panel.py`) : cartes de chiffres clés en haut de chaque onglet, bouton
+  principal, boutiques en lignes « nom + niveau / description / effet actuel en vert / prix »,
+  statistiques repliables, défi en cours en bandeau, fiche de carte avec rareté et niveau.
+- **Menu Construire en tableau** (`tycoon/picker.py`) : gain/s (vert, rouge s'il fait perdre),
+  effets de voisinage en pastilles, prix en or ou en rouge, « ★ meilleur gain » ; mis à jour en
+  direct, colonnes qui ne rétrécissent pas, fermeture au clic dehors / Échap / changement d'appli.
+- Toasts « icône + titre coloré » avec une ligne d'explication en gris et un liseré de couleur.
+- Compteur d'argent : montant (or) > revenu (vert) > jauge, sans chevauchement.
+- Guide des voisins : intro courte, légende des traits de la barre en pastilles.
+
+### 4.5 Reste à faire
 Thèmes de la barre (débloqués par succès), onglet Stats avec graphique, mode compact,
 sons optionnels, coins arrondis des fenêtres (couleur transparente).
 
@@ -272,7 +301,7 @@ sons optionnels, coins arrondis des fenêtres (couleur transparente).
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
 5. ~~Évolutions~~ ✅ · ~~Biomes~~ ✅ · ~~Automatisation~~ ✅
-6. ~~Défis~~ ✅ · ~~Animations et confort~~ ✅ · thèmes, stats, mode compact
+6. ~~Défis~~ ✅ · ~~Animations et confort~~ ✅ · ~~Progression~~ ✅ · ~~Lisibilité~~ ✅ · thèmes, stats, mode compact
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`
 (1ʳᵉ renaissance < 10 min, partie complète entre 30 min et 2 h).

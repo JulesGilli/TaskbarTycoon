@@ -1,4 +1,5 @@
-"""Interface Tkinter : la barre, les infobulles, les menus et le panneau de renaissance."""
+"""Interface Tkinter : la barre, les infobulles, les menus et les notifications.
+Le panneau ⭐ est dans panel.py, les couleurs et composants dans theme.py."""
 import math
 import os
 import subprocess
@@ -11,14 +12,16 @@ from . import anim
 from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
-from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
-from .cards import (CARD_SLOTS, CARDS, CHESTS_PER_TRANSCEND, CMAP, LEVEL_COPIES, PITY, RARITIES,
-                    RARITY_ORDER, describe)
-from .challenges import CHALLENGES, CHMAP
-from .content import (ACCOUNTANT_RATIOS, BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS,
-                      FRENZY_MULT, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME,
-                      TRANSCEND_MIN)
+from .achievements import ACH_BONUS, AMAP
+from .cards import CHESTS_PER_TRANSCEND, CMAP
+from .challenges import CHMAP
+from .content import (ACCOUNTANT_RATIOS, BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS,
+                      EVOLVE_LEVEL, FORMS, FRENZY_MULT, PERKS, RELIC_BONUS, STAR_UNIT, TIER_INCOME)
 from .game import Game
+from .panel import RebirthPanel
+from .picker import BuildPicker
+from .theme import (ACCENT, AMBER, BG, BG2, BG3, BORDER, CORAL, DIM, EMOJI, FG, GOLD, GREEN, INFO, MUTED,
+                    ORANGE, RED, STAR, UI, UIB, VIOLET, Fonts, Pill, RichTip, rrect, shade)
 from .unlocks import FMAP, HINTS, HMAP, TAB_UNLOCK
 from .util import fmt, fmt_mult, fmt_time
 
@@ -26,815 +29,6 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(ROOT_DIR, "taskbar_tycoon.pyw")
 STARTUP_LNK = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
                            "Programs", "Startup", "Taskbar Tycoon.lnk")
-
-BG = "#1b1b21"
-BG2 = "#26262e"
-BORDER = "#3a3a48"
-FG = "#ececf2"
-MUTED = "#8a8a99"
-GOLD = "#f5c542"
-GREEN = "#4cd27a"
-RED = "#e05555"
-STAR = "#ffd84a"
-ACCENT = "#3d6df2"
-VIOLET = "#b48cff"
-AMBER = "#e8a33a"
-INFO = "#7fb2ff"
-UI = "Segoe UI"
-UIB = "Segoe UI Semibold"
-EMOJI = "Segoe UI Emoji"
-
-
-def shade(color, f):
-    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
-    r, g, b = (max(0, min(255, int(c * f))) for c in (r, g, b))
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def rrect(c, x1, y1, x2, y2, r, **kw):
-    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-    return c.create_polygon(pts, smooth=True, **kw)
-
-
-class RebirthPanel:
-    TABS = (("rebirth", "⭐ Étoiles", STAR), ("transcend", "🌌 Reliques", VIOLET),
-            ("ach", "🏆 Succès", GOLD), ("cards", "🎴 Cartes", "#ffb340"), ("chal", "⚔ Défis", "#ff6b6b"))
-
-    def __init__(self, app, tab="rebirth"):
-        self.app = app
-        s = self.s = app.scale
-        f = self.f = lambda px, bold=False: (UIB if bold else UI, -round(px * s))
-        t = self.win = tk.Toplevel(app.root)
-        t.overrideredirect(True)
-        t.attributes("-topmost", True)
-        t.configure(bg=BORDER)
-        t._lock = True
-        body = tk.Frame(t, bg=BG, padx=round(16 * s), pady=round(12 * s))
-        body.pack(padx=1, pady=1)
-
-        head = self.head = tk.Frame(body, bg=BG)
-        head.pack(fill="x")
-        self.tab_lbls = {}
-        for key, text, _ in self.TABS:
-            lbl = tk.Label(head, text=text, font=f(14, True), bg=BG, cursor="hand2")
-            lbl.pack(side="left", padx=(0, round(12 * s)), pady=(0, round(6 * s)))
-            lbl.bind("<Button-1>", lambda e, k=key: self.show(k))
-            lbl.bind("<Enter>", lambda e, w=lbl: w.config(fg=FG) if w is not self.tab_lbls.get(self.tab) else None)
-            lbl.bind("<Leave>", lambda e: self.refresh_tabs())
-            self.tab_lbls[key] = lbl
-        close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
-        close.pack(side="right", padx=(round(10 * s), 0), pady=(0, round(6 * s)))
-        close.bind("<Button-1>", lambda e: app.close_panel())
-        close.bind("<Enter>", lambda e: close.config(fg=RED))
-        close.bind("<Leave>", lambda e: close.config(fg=MUTED))
-        # soulignement de l'onglet actif, qui glisse d'un onglet à l'autre
-        self.indicator = tk.Frame(head, bg=STAR, height=max(2, round(2 * s)))
-        self.ind = None
-        tk.Frame(body, bg=BORDER, height=1).pack(fill="x")
-
-        # contenu défilant (molette) : le panneau ne dépasse jamais de l'écran
-        view = tk.Frame(body, bg=BG)
-        view.pack(fill="x", pady=(round(2 * s), 0))
-        self.canvas = tk.Canvas(view, bg=BG, highlightthickness=0, bd=0)
-        self.canvas.pack(side="left")
-        self.sbar = tk.Canvas(view, width=max(3, round(5 * s)), bg=BG, highlightthickness=0, bd=0)
-        self.sbar.pack(side="left", fill="y", padx=(round(6 * s), 0))
-        self.content = tk.Frame(self.canvas, bg=BG)
-        self.canvas.create_window(0, 0, window=self.content, anchor="nw")
-        self.scroll = 0.0
-        self.scroll_target = 0.0
-        self.overflow = 0
-        self._fit = None
-
-        host = tk.Frame(self.content, bg=BG)
-        host.pack(fill="x")
-        self.pages = {k: tk.Frame(host, bg=BG) for k, _, _ in self.TABS}
-        self._build_rebirth(self.pages["rebirth"])
-        self._build_transcend(self.pages["transcend"])
-        self._build_achievements(self.pages["ach"])
-        self._build_cards(self.pages["cards"])
-        self._build_challenges(self.pages["chal"])
-
-        self.stats = tk.Label(self.content, justify="left", font=f(11), fg=MUTED, bg=BG)
-        self.stats.pack(anchor="w", pady=(round(10 * s), round(4 * s)))
-        self.confirm = {"rebirth": 0.0, "transcend": 0.0}
-        self.tab = None
-        self.show(tab)
-
-    # ----- construction -----
-    def _header(self, page):
-        s, f = self.s, self.f
-        info = tk.Label(page, justify="left", anchor="w", font=f(13), fg=FG, bg=BG)
-        info.pack(fill="x", pady=(round(8 * s), round(8 * s)))
-        btn = tk.Button(page, font=f(14, True), relief="flat", bd=0, cursor="hand2", pady=round(6 * s))
-        btn.pack(fill="x")
-        return info, btn
-
-    def _shop(self, page, title, items, buy, widgets=None):
-        s, f = self.s, self.f
-        tk.Frame(page, bg=BORDER, height=1).pack(fill="x", pady=round(12 * s))
-        tk.Label(page, text=title, font=f(15, True), fg=FG, bg=BG).pack(anchor="w")
-        note = tk.Label(page, font=f(11), fg=MUTED, bg=BG, justify="left")
-        note.pack(anchor="w", pady=(0, round(6 * s)))
-        grid = tk.Frame(page, bg=BG)
-        grid.pack(fill="x")
-        grid.columnconfigure(1, weight=1)
-        rows = {}
-        for r, p in enumerate(items):
-            tk.Label(grid, text=p["icon"], font=(EMOJI, -round(20 * s)), fg=FG, bg=BG) \
-                .grid(row=r, column=0, padx=(0, round(10 * s)), pady=round(3 * s))
-            txt = tk.Frame(grid, bg=BG)
-            txt.grid(row=r, column=1, sticky="w")
-            tk.Label(txt, text=p["name"], font=f(13, True), fg=FG, bg=BG).pack(anchor="w")
-            tk.Label(txt, text=p["desc"], font=f(11), fg=MUTED, bg=BG).pack(anchor="w")
-            lvl = tk.Label(grid, font=f(12), fg=MUTED, bg=BG, width=6)
-            lvl.grid(row=r, column=2, padx=round(8 * s))
-            btn = tk.Button(grid, font=f(12, True), relief="flat", bd=0, cursor="hand2", width=7,
-                            command=lambda pid=p["id"]: buy(pid))
-            btn.grid(row=r, column=3)
-            rows[p["id"]] = (lvl, btn)
-            if widgets is not None:
-                widgets[p["id"]] = grid.grid_slaves(row=r)
-        return note, rows
-
-    def _build_rebirth(self, page):
-        self.info, self.rb = self._header(page)
-        self.rb.config(command=lambda: self.click("rebirth"))
-        self.biome_box = tk.Frame(page, bg=BG)      # affiché seulement pendant le choix du biome
-        self.choosing = False
-        self.perk_widgets = {}
-        self.star_note, self.rows = self._shop(page, "Boutique d'étoiles", PERKS, self.buy, self.perk_widgets)
-        self.perk_teaser = tk.Label(page, font=self.f(11), fg=MUTED, bg=BG, justify="left")
-        self.perk_teaser.pack(anchor="w", pady=(round(6 * self.s), 0))
-        self._perks_shown = None
-
-    def _biome_card(self, parent, bid, row, col):
-        s, f = self.s, self.f
-        b = BIOME_MAP[bid]
-        color = b["color"] or GREEN
-        card = tk.Frame(parent, bg=BG2, highlightthickness=2, highlightbackground=color, cursor="hand2")
-        card.grid(row=row, column=col, sticky="nsew", padx=round(3 * s), pady=round(3 * s))
-        head = tk.Label(card, text=f"{b['icon']}  {b['name']}", font=f(13, True), fg=color, bg=BG2,
-                        anchor="w", cursor="hand2")
-        head.pack(fill="x", padx=round(8 * s), pady=(round(5 * s), 0))
-        body = tk.Label(card, text="\n".join(b["desc"]), font=f(11), fg=FG, bg=BG2, justify="left",
-                        anchor="w", cursor="hand2")
-        body.pack(fill="x", padx=round(8 * s), pady=(0, round(6 * s)))
-        for w in (card, head, body):
-            w.bind("<Button-1>", lambda e, bid=bid: self.choose_biome(bid))
-            w.bind("<Enter>", lambda e, c=card: c.config(bg="#30303c"), add="+")
-            w.bind("<Leave>", lambda e, c=card: c.config(bg=BG2), add="+")
-
-    def open_biome_choice(self):
-        s, f = self.s, self.f
-        for w in self.biome_box.winfo_children():
-            w.destroy()
-        tk.Label(self.biome_box, text="Choisis le biome de ta prochaine partie :", font=f(13, True),
-                 fg=FG, bg=BG).pack(anchor="w", pady=(round(8 * s), round(2 * s)))
-        grid = tk.Frame(self.biome_box, bg=BG)
-        grid.pack(fill="x")
-        grid.columnconfigure(0, weight=1, uniform="b")
-        grid.columnconfigure(1, weight=1, uniform="b")
-        options = self.app.g.ensure_biome_offers() + ["plains"]
-        for k, bid in enumerate(options):
-            self._biome_card(grid, bid, k // 2, k % 2)
-        self.biome_box.pack(fill="x", after=self.rb)
-        self.choosing = True
-
-    def close_biome_choice(self):
-        self.biome_box.pack_forget()
-        self.choosing = False
-
-    def choose_biome(self, bid):
-        self.close_biome_choice()
-        self.app.do_rebirth(bid)
-        self.refresh()
-
-    def _build_transcend(self, page):
-        self.t_info, self.tb = self._header(page)
-        self.tb.config(command=lambda: self.click("transcend"))
-        self.relic_note, self.relic_rows = self._shop(page, "Boutique de reliques", RELICS, self.buy_relic)
-
-    # ----- onglet Cartes -----
-    def _card_tile(self, parent, cid=None):
-        """Petite tuile de carte : icône + niveau, bordure à la couleur de la rareté."""
-        s, f = self.s, self.f
-        fr = tk.Frame(parent, bg=BG2, highlightthickness=2, highlightbackground=BORDER, cursor="hand2")
-        icon = tk.Label(fr, font=(EMOJI, -round(16 * s)), bg=BG2, width=2, cursor="hand2")
-        icon.pack(padx=round(3 * s), pady=(round(2 * s), 0))
-        lvl = tk.Label(fr, font=f(10, True), bg=BG2, cursor="hand2")
-        lvl.pack(pady=(0, round(1 * s)))
-        fr.cid = cid
-        for w in (fr, icon, lvl):
-            w.bind("<Button-1>", lambda e, fr=fr: self.select_card(fr.cid))
-        fr.icon, fr.lvl = icon, lvl
-        return fr
-
-    def _build_cards(self, page):
-        s, f = self.s, self.f
-        self.card_head = tk.Label(page, font=f(13), fg=FG, bg=BG, justify="left", anchor="w")
-        self.card_head.pack(fill="x", pady=(round(8 * s), round(6 * s)))
-        btns = tk.Frame(page, bg=BG)
-        btns.pack(fill="x")
-        self.btn_open1 = tk.Button(btns, font=f(13, True), relief="flat", bd=0, cursor="hand2",
-                                   pady=round(5 * s), command=lambda: self.open_chests(1))
-        self.btn_open1.pack(side="left", fill="x", expand=True)
-        self.btn_open_all = tk.Button(btns, font=f(13, True), relief="flat", bd=0, cursor="hand2",
-                                      pady=round(5 * s), command=lambda: self.open_chests(200))
-        self.btn_open_all.pack(side="left", fill="x", expand=True, padx=(round(6 * s), 0))
-        self.btn_buy_chest = tk.Button(page, font=f(12, True), relief="flat", bd=0, cursor="hand2",
-                                       pady=round(4 * s), command=self.buy_chest)
-        self.btn_buy_chest.pack(fill="x", pady=(round(6 * s), 0))
-        self.card_result = tk.Label(page, font=f(13, True), fg=MUTED, bg=BG2, justify="left", anchor="w",
-                                    padx=round(8 * s), pady=round(6 * s), wraplength=round(470 * s),
-                                    text="Ouvre un coffre pour découvrir une carte.")
-        self.card_result.pack(fill="x", pady=(round(8 * s), 0))
-
-        tk.Frame(page, bg=BORDER, height=1).pack(fill="x", pady=round(10 * s))
-        self.equip_title = tk.Label(page, font=f(14, True), fg=FG, bg=BG)
-        self.equip_title.pack(anchor="w")
-        self.equip_row = tk.Frame(page, bg=BG)
-        self.equip_row.pack(anchor="w", pady=(round(4 * s), round(8 * s)))
-        self.equip_tiles = [self._card_tile(self.equip_row) for _ in range(CARD_SLOTS + 2)]
-
-        tk.Label(page, text="Collection", font=f(14, True), fg=FG, bg=BG).pack(anchor="w")
-        grid = tk.Frame(page, bg=BG)
-        grid.pack(fill="x", pady=(round(4 * s), 0))
-        self.coll_tiles = {}
-        for r, rarity in enumerate(RARITY_ORDER):
-            name, _, color, _, _ = RARITIES[rarity]
-            tk.Label(grid, text=name, font=f(11), fg=color, bg=BG, anchor="w") \
-                .grid(row=r, column=0, sticky="w", padx=(0, round(10 * s)))
-            col = 1
-            for c in CARDS:
-                if c["rarity"] != rarity:
-                    continue
-                tile = self._card_tile(grid, c["id"])
-                tile.grid(row=r, column=col, padx=round(2 * s), pady=round(2 * s))
-                self.coll_tiles[c["id"]] = tile
-                col += 1
-
-        det = tk.Frame(page, bg=BG2)
-        det.pack(fill="x", pady=(round(8 * s), 0))
-        self.card_info = tk.Label(det, font=f(12), fg=FG, bg=BG2, justify="left", anchor="nw",
-                                  padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s), height=4)
-        self.card_info.pack(fill="x")
-        acts = tk.Frame(det, bg=BG2)
-        acts.pack(fill="x", padx=round(8 * s), pady=(0, round(6 * s)))
-        self.btn_equip = tk.Button(acts, font=f(12, True), relief="flat", bd=0, cursor="hand2",
-                                   width=12, command=self.toggle_equip)
-        self.btn_equip.pack(side="left")
-        self.btn_craft = tk.Button(acts, font=f(12, True), relief="flat", bd=0, cursor="hand2",
-                                   command=self.craft_card)
-        self.btn_craft.pack(side="left", padx=(round(6 * s), 0))
-        self.selected_card = None
-
-    def select_card(self, cid):
-        if cid:
-            self.selected_card = cid
-            self.refresh()
-
-    def open_chests(self, n):
-        g = self.app.g
-        if self.app.anim.running("chest_reveal"):
-            return                      # un coffre est déjà en train de s'ouvrir
-        results = []
-        while g.chests > 0 and len(results) < n:
-            results.append(g.open_chest())
-        if not results:
-            return
-        if len(results) == 1 and self.app.anim_on():
-            # un peu de suspense : plus long pour un épique ou un légendaire
-            rarity = results[0]["rarity"]
-            wait = {"common": 0.35, "rare": 0.5, "epic": 0.8, "legendary": 1.2}[rarity]
-            self.card_result.config(text="🎁  Ouverture…", fg=MUTED)
-            dots = ["🎁  Ouverture", "🎁  Ouverture.", "🎁  Ouverture..", "🎁  Ouverture..."]
-
-            def tease(p):
-                self.card_result.config(text=dots[int(p * 7) % 4],
-                                        fg=anim.lerp_color(MUTED, RARITIES[rarity][2], p * 0.5))
-            self.app.anim.tween("chest_reveal", wait, tease, ease=anim.linear,
-                                on_done=lambda: self.show_chest_results(results))
-            self.app.after_change()
-            return
-        self.show_chest_results(results)
-
-    def show_chest_results(self, results):
-        best = max(results, key=lambda r: RARITY_ORDER.index(r["rarity"]))
-        color = RARITIES[best["rarity"]][2]
-        if len(results) == 1:
-            r = results[0]
-            c = CMAP[r["cid"]]
-            text = f"{RARITIES[r['rarity']][0].upper()}  —  {c['icon']} {c['name']}"
-            if r["new"]:
-                text += "   ·   nouvelle carte !"
-            elif r["leveled"]:
-                text += f"   ·   niveau {r['level']} !"
-            if r["fragments"]:
-                text += f"   ·   déjà au max : +{r['fragments']} 🔹"
-            self.selected_card = r["cid"]
-        else:
-            counts = {}
-            for r in results:
-                counts[r["rarity"]] = counts.get(r["rarity"], 0) + 1
-            parts = [f"{counts[k]} {RARITIES[k][0].lower()}{'s' if counts[k] > 1 else ''}"
-                     for k in RARITY_ORDER if k in counts]
-            news = [CMAP[r["cid"]]["name"] for r in results if r["new"]]
-            frags = sum(r["fragments"] for r in results)
-            text = f"{len(results)} coffres : " + ", ".join(parts)
-            if news:
-                text += "\nNouvelles cartes : " + ", ".join(news)
-            if frags:
-                text += f"\n+{frags} 🔹 de doublons"
-            self.selected_card = best["cid"]
-        self.card_result.config(text=text, fg=color)
-        if self.app.anim_on():      # révélation : du blanc vers la couleur de la rareté
-            self.app.anim.tween("chest_color", 0.6, lambda p: self.card_result.config(
-                fg=anim.lerp_color("#ffffff", color, p), bg=anim.lerp_color(shade(color, 0.45), BG2, p)))
-        if best["rarity"] == "legendary":
-            c = CMAP[best["cid"]]
-            self.app.toast(f"✨  LÉGENDAIRE !  {c['icon']} {c['name']}", 6000, RARITIES["legendary"][2],
-                           urgent=True)
-        self.app.after_change()
-        self.app.save()
-
-    def buy_chest(self):
-        if self.app.g.buy_chest():
-            self.app.after_change()
-
-    def toggle_equip(self):
-        g, cid = self.app.g, self.selected_card
-        if not cid:
-            return
-        if cid in g.equipped:
-            g.unequip(cid)
-        else:
-            g.equip(cid)
-        self.app.after_change()
-
-    def craft_card(self):
-        g, cid = self.app.g, self.selected_card
-        if cid and g.craft(cid):
-            self.card_result.config(text=f"Fabriqué : {CMAP[cid]['icon']} {CMAP[cid]['name']}",
-                                    fg=RARITIES[CMAP[cid]["rarity"]][2])
-            self.app.after_change()
-
-    def _paint_tile(self, tile, cid):
-        g = self.app.g
-        tile.cid = cid
-        if not cid:
-            tile.config(highlightbackground=BORDER, bg=BG)
-            for w in (tile.icon, tile.lvl):
-                w.config(bg=BG)
-            tile.icon.config(text="＋", fg="#44445a")
-            tile.lvl.config(text="", fg=MUTED)
-            return
-        c = CMAP[cid]
-        lvl = g.card_level(cid)
-        color = RARITIES[c["rarity"]][2]
-        owned = lvl > 0
-        bg = "#2e2e3a" if cid == self.selected_card else BG2
-        tile.config(highlightbackground="white" if cid == self.selected_card else (color if owned else BORDER),
-                    bg=bg)
-        tile.icon.config(text=c["icon"], fg=color if owned else "#4a4a5a", bg=bg)
-        maxl = len(c["values"])
-        tile.lvl.config(text=("MAX" if lvl >= maxl and maxl > 1 else f"Nv {lvl}") if owned else "—",
-                        fg=FG if owned else "#4a4a5a", bg=bg)
-        if cid in g.equipped and tile in self.coll_tiles.values():
-            tile.lvl.config(fg=GREEN)
-
-    def refresh_cards(self, g):
-        nxt = PITY - g.pity
-        self.card_head.config(text=(
-            f"🎁 Coffres à ouvrir : {g.chests}      🔹 Fragments : {g.fragments}\n"
-            f"Épique ou mieux garanti d'ici {nxt} coffre{'s' if nxt > 1 else ''}   ·   "
-            f"cartes : {len(g.cards)}/{len(CARDS)}"))
-        self.style(self.btn_open1, "Ouvrir un coffre", g.chests > 0, "#b8860b")
-        self.style(self.btn_open_all, f"Tout ouvrir ({g.chests})", g.chests > 1, "#b8860b")
-        price = g.chest_price()
-        self.style(self.btn_buy_chest, f"Acheter un coffre  —  {fmt(price)}", g.money >= price, ACCENT)
-        n = g.card_slots()
-        self.equip_title.config(text=f"Cartes équipées ({len(g.equipped)}/{n})"
-                                     + ("" if n >= CARD_SLOTS + 2 else "   ·   +1 emplacement par transcendance"))
-        for k, tile in enumerate(self.equip_tiles):
-            if k < n:
-                tile.pack(side="left", padx=(0, round(4 * self.s)))
-                self._paint_tile(tile, g.equipped[k] if k < len(g.equipped) else None)
-            else:
-                tile.pack_forget()
-        for cid, tile in self.coll_tiles.items():
-            self._paint_tile(tile, cid)
-        cid = self.selected_card
-        if not cid:
-            self.card_info.config(text="Clique sur une carte pour la voir, l'équiper ou la fabriquer.\n"
-                                       "Doublons = niveau suivant ; au niveau max, ils donnent des 🔹.")
-            self.style(self.btn_equip, "Équiper", False, ACCENT)
-            self.style(self.btn_craft, "Fabriquer", False, ACCENT)
-            return
-        c = CMAP[cid]
-        lvl = g.card_level(cid)
-        maxl = len(c["values"])
-        copies = g.cards.get(cid, 0)
-        lines = [f"{c['icon']}  {c['name']}   ·   {RARITIES[c['rarity']][0]}   ·   "
-                 + (f"niveau {lvl}/{maxl}" if lvl else "pas encore obtenue"),
-                 describe(c, lvl or 1)]
-        if lvl and lvl < maxl:
-            lines.append(f"Niveau {lvl + 1} ({LEVEL_COPIES[lvl] - copies} exemplaire"
-                         f"{'s' if LEVEL_COPIES[lvl] - copies > 1 else ''} de plus) : {describe(c, lvl + 1)}")
-        self.card_info.config(text="\n".join(lines))
-        if cid in g.equipped:
-            self.style(self.btn_equip, "Retirer", True, RED)
-        else:
-            ok = lvl > 0 and len(g.equipped) < g.card_slots()
-            label = "Équiper" if lvl else "Pas obtenue"
-            if lvl and not ok:
-                label = "Emplacements pleins"
-            self.style(self.btn_equip, label, ok, GREEN)
-        cost = g.craft_cost(cid)
-        if lvl >= maxl:
-            self.style(self.btn_craft, "Déjà au max", False, ACCENT)
-        else:
-            self.style(self.btn_craft, f"Fabriquer — {cost} 🔹", g.fragments >= cost, ACCENT)
-
-    # ----- onglet Défis -----
-    def _build_challenges(self, page):
-        s, f = self.s, self.f
-        tk.Label(page, text="Pendant un défi, tu repars comme au premier jour : étoiles, reliques, succès,\n"
-                            "cartes et bonus d'étoiles sont suspendus. Lancer un défi relance la partie\n"
-                            "(tes étoiles en attente sont gagnées). Réussir = récompense définitive.",
-                 font=f(11), fg=MUTED, bg=BG, justify="left").pack(anchor="w", pady=(round(8 * s), round(6 * s)))
-        self.chal_active = tk.Frame(page, bg="#3a1f22", highlightthickness=1, highlightbackground=RED)
-        self.chal_active_lbl = tk.Label(self.chal_active, font=f(12), fg=FG, bg="#3a1f22", justify="left",
-                                        anchor="w", padx=round(8 * s), pady=round(5 * s))
-        self.chal_active_lbl.pack(side="left", fill="x", expand=True)
-        self.btn_abandon = tk.Button(self.chal_active, font=f(12, True), relief="flat", bd=0, cursor="hand2",
-                                     width=11, command=lambda: self.click_challenge(None))
-        self.btn_abandon.pack(side="right", padx=round(6 * s), pady=round(6 * s))
-        self.chal_list = tk.Frame(page, bg=BG)
-        self.chal_list.pack(fill="x")
-        self.chal_list.columnconfigure(1, weight=1)
-        self.chal_rows = {}
-        for r, c in enumerate(CHALLENGES):
-            tk.Label(self.chal_list, text=c["icon"], font=(EMOJI, -round(20 * s)), fg=FG, bg=BG) \
-                .grid(row=r, column=0, padx=(0, round(10 * s)), pady=round(3 * s), sticky="n")
-            txt = tk.Frame(self.chal_list, bg=BG)
-            txt.grid(row=r, column=1, sticky="w")
-            name = tk.Label(txt, text=c["name"], font=f(13, True), fg=FG, bg=BG)
-            name.pack(anchor="w")
-            tk.Label(txt, text=f"{c['rule']}  ·  objectif : {c['goal_text']}", font=f(11), fg=MUTED,
-                     bg=BG).pack(anchor="w")
-            tk.Label(txt, text=f"Récompense : {c['reward']}", font=f(11), fg=GOLD, bg=BG).pack(anchor="w")
-            btn = tk.Button(self.chal_list, font=f(12, True), relief="flat", bd=0, cursor="hand2", width=11,
-                            command=lambda cid=c["id"]: self.click_challenge(cid))
-            btn.grid(row=r, column=2, padx=(round(8 * s), 0))
-            self.chal_rows[c["id"]] = (name, btn)
-        self.chal_confirm = (None, 0.0)
-
-    def click_challenge(self, cid):
-        """cid=None : abandonner le défi en cours. Double clic pour confirmer dans les deux cas."""
-        g = self.app.g
-        key = cid or "abandon"
-        if self.chal_confirm[0] == key and time.time() < self.chal_confirm[1]:
-            self.chal_confirm = (None, 0.0)
-            if cid is None:
-                g.abandon_challenge()
-            else:
-                g.start_challenge(cid)
-            self.app.after_change(rebuild=True)
-            self.app.save()
-        else:
-            self.chal_confirm = (key, time.time() + 3)
-        self.refresh()
-
-    def refresh_challenges(self, g):
-        confirming = self.chal_confirm[0] if time.time() < self.chal_confirm[1] else None
-        if g.challenge:
-            c = CHMAP[g.challenge["id"]]
-            t = g.challenge["time"]
-            limit = f" / {fmt_time(c['time_limit'])}" if c.get("time_limit") else ""
-            self.chal_active_lbl.config(text=f"⚔ En cours : {c['icon']} {c['name']} — {c['rule']}\n"
-                                             f"Objectif : {c['goal_text']}   ·   gagné : {fmt(g.run_earned)}"
-                                             f"   ·   ⏱ {fmt_time(t)}{limit}")
-            self.style(self.btn_abandon, "Sûr ?" if confirming == "abandon" else "Abandonner", True, RED)
-            self.chal_active.pack(fill="x", pady=(0, round(8 * self.s)), before=self.chal_list)
-        else:
-            self.chal_active.pack_forget()
-        for cid, (name, btn) in self.chal_rows.items():
-            done = cid in g.challenges_done
-            name.config(text=CHMAP[cid]["name"] + ("   ✅" if done else ""), fg=GREEN if done else FG)
-            if g.in_challenge(cid):
-                self.style(btn, "En cours", False, BG2)
-            elif g.challenge:
-                self.style(btn, "Lancer", False, BG2)
-            elif confirming == cid:
-                self.style(btn, "Sûr ?", True, RED)
-            else:
-                self.style(btn, "Rejouer" if done else "Lancer", True, "#9b3b3b" if not done else "#555566")
-
-    def _build_achievements(self, page):
-        s, f = self.s, self.f
-        self.ach_head = tk.Label(page, font=f(13), fg=FG, bg=BG, justify="left", anchor="w")
-        self.ach_head.pack(fill="x", pady=(round(8 * s), round(6 * s)))
-        grid = tk.Frame(page, bg=BG)
-        grid.pack(fill="x")
-        self.ach_tiles = {}
-        for r, cat in enumerate(CATEGORIES):
-            tk.Label(grid, text=cat, font=f(11), fg=MUTED, bg=BG, anchor="w") \
-                .grid(row=r, column=0, sticky="w", padx=(0, round(10 * s)))
-            col = 1
-            for a in ACHIEVEMENTS:
-                if a["cat"] != cat:
-                    continue
-                tile = tk.Label(grid, font=(EMOJI, -round(15 * s)), width=2, bd=0)
-                tile.grid(row=r, column=col, padx=round(2 * s), pady=round(2 * s))
-                tile.bind("<Enter>", lambda e, aid=a["id"]: self.ach_detail(aid))
-                tile.bind("<Leave>", lambda e: self.ach_detail(None))
-                self.ach_tiles[a["id"]] = tile
-                col += 1
-        self.ach_info = tk.Label(page, font=f(12), fg=FG, bg=BG2, justify="left", anchor="nw",
-                                 padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s), height=3)
-        self.ach_info.pack(fill="x", pady=(round(8 * s), 0))
-        self.ach_detail(None)
-
-    def ach_detail(self, aid):
-        g = self.app.g
-        if aid is None:
-            text = "Survole une icône pour voir le succès."
-        else:
-            a = AMAP[aid]
-            got = g.achievements.get(aid)
-            if got:
-                when = time.strftime("%d/%m/%Y à %H:%M", time.localtime(got))
-                text = f"🏆 {a['name']} — {a['desc']}\nDébloqué le {when}"
-            elif a["secret"]:
-                text = "❔ Succès secret — à toi de le découvrir"
-            else:
-                text = f"🔒 {a['name']} — {a['desc']}"
-        self.ach_info.config(text=text)
-
-    # ----- défilement et onglets -----
-    def fit(self):
-        """Ajuste la zone visible au contenu, sans dépasser la place disponible à l'écran."""
-        self.content.update_idletasks()
-        cw, ch = self.content.winfo_reqwidth(), self.content.winfo_reqheight()
-        avail = self.app.popup_room() - self.head.winfo_reqheight() - round(34 * self.s)
-        vh = max(round(220 * self.s), min(ch, avail))
-        if self._fit:                   # ne jamais rétrécir : sinon le contenu bouge sous la souris
-            cw = max(cw, self._fit[0])
-            vh = min(avail, max(vh, self._fit[1]))
-        if (cw, vh, ch) != self._fit:
-            self._fit = (cw, vh, ch)
-            self.canvas.config(width=cw, height=vh, scrollregion=(0, 0, cw, ch))
-        self.overflow = max(0, ch - vh)
-        self.scroll_target = min(self.scroll_target, self.overflow)
-        if self.scroll > self.overflow:
-            self.scroll = self.overflow
-        self.apply_scroll()
-
-    def apply_scroll(self):
-        if not self._fit:
-            return
-        cw, vh, ch = self._fit
-        self.canvas.yview_moveto(self.scroll / ch if ch else 0)
-        sb = self.sbar
-        sb.delete("all")
-        if self.overflow > 0:
-            w = int(sb["width"])
-            thumb = max(round(24 * self.s), vh * vh / ch)
-            y = (vh - thumb) * (self.scroll / self.overflow)
-            rrect(sb, 0, y, w, y + thumb, max(2, w // 2), fill="#4a4a5c", outline="")
-
-    def on_wheel(self, delta):
-        if self.overflow <= 0:
-            return
-        start = self.scroll
-        self.scroll_target = max(0.0, min(self.overflow, self.scroll_target - delta / 120 * 90 * self.s))
-        target = self.scroll_target
-
-        def step(p):
-            self.scroll = anim.lerp(start, target, p)
-            self.apply_scroll()
-        self.app.anim.tween("panel_scroll", 0.22, step, ease=anim.ease_out_cubic)
-
-    def refresh_tabs(self):
-        g = self.app.g
-        visible = [k for k, _, _ in self.TABS if k not in TAB_UNLOCK or g.feature(TAB_UNLOCK[k])]
-        if visible != getattr(self, "_visible_tabs", None):     # un onglet vient d'apparaître
-            for lbl in self.tab_lbls.values():
-                lbl.pack_forget()
-            for k in visible:
-                self.tab_lbls[k].pack(side="left", padx=(0, round(12 * self.s)), pady=(0, round(6 * self.s)))
-            self._visible_tabs = visible
-        ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
-                 "ach": self.app.ach_unseen > 0, "cards": g.chests > 0, "chal": bool(g.challenge)}
-        for k in self.app.new_tabs:
-            ready[k] = True
-        for key, text, color in self.TABS:
-            self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
-                                      fg=color if key == self.tab else MUTED)
-
-    def move_indicator(self, animate=True):
-        lbl = self.tab_lbls[self.tab]
-        self.head.update_idletasks()
-        x, w = lbl.winfo_x(), lbl.winfo_width()
-        y = lbl.winfo_y() + lbl.winfo_height() - round(3 * self.s)
-        color = {k: c for k, _, c in self.TABS}[self.tab]
-        if self.ind is None or not animate or not self.app.anim_on():
-            self.indicator.place(x=x, y=y, width=w)
-            self.indicator.config(bg=color)
-        else:
-            x0, w0, c0 = self.ind
-
-            def step(p):
-                self.indicator.place(x=anim.lerp(x0, x, p), y=y, width=anim.lerp(w0, w, p))
-                self.indicator.config(bg=anim.lerp_color(c0, color, p))
-            self.app.anim.tween("tab_indicator", 0.26, step, ease=anim.ease_out_back)
-        self.ind = (x, w, color)
-
-    # ----- actions -----
-    def show(self, tab):
-        if tab == self.tab:
-            return
-        switching = self.tab is not None
-        for page in self.pages.values():
-            page.pack_forget()
-        self.pages[tab].pack(fill="x")
-        self.tab = tab
-        if tab == "ach":
-            self.app.ach_unseen = 0
-        self.app.new_tabs.discard(tab)
-        self.scroll = self.scroll_target = 0.0
-        self.refresh_tabs()
-        self.move_indicator(animate=switching)     # avant refresh(), qui sinon le recalerait d'un coup
-        self.refresh()
-        if switching and self.app.anim_on():       # fondu léger du contenu
-            self.app.anim.tween("panel_tab", 0.2, lambda p: self.win.attributes("-alpha", 0.78 + 0.22 * p))
-
-    @staticmethod
-    def style(btn, text, enabled, color):
-        btn.config(text=text, state="normal" if enabled else "disabled",
-                   bg=color if enabled else BG2, fg="white", activebackground=shade(color, 1.2),
-                   activeforeground="white", disabledforeground=MUTED)
-
-    def click(self, kind):
-        g = self.app.g
-        if (g.stars_gain() if kind == "rebirth" else g.relics_gain()) < 1:
-            return
-        if kind == "rebirth" and g.feature("biomes"):   # choisir un biome sert de confirmation
-            if self.choosing:
-                self.close_biome_choice()
-            else:
-                self.open_biome_choice()
-            self.refresh()
-            return
-        if time.time() < self.confirm[kind]:
-            self.confirm[kind] = 0
-            if kind == "rebirth":
-                self.app.do_rebirth()
-            else:
-                self.app.do_transcend()
-        else:
-            self.confirm[kind] = time.time() + 3
-        self.refresh()
-
-    def flash_button(self, btn):
-        if not self.app.anim_on():
-            return
-        base = btn.cget("bg")
-        self.app.anim.tween(f"btn{id(btn)}", 0.35, lambda p: btn.config(bg=anim.lerp_color("#ffffff", base, p)))
-
-    def buy(self, pid):
-        if self.app.g.buy_perk(pid):
-            self.app.after_change(rebuild=(pid == "land"))
-            self.flash_button(self.rows[pid][1])
-        self.refresh()
-
-    def buy_relic(self, rid):
-        if self.app.g.buy_relic(rid):
-            self.app.after_change()
-            self.flash_button(self.relic_rows[rid][1])
-        self.refresh()
-
-    # ----- affichage -----
-    def _shop_rows(self, rows, table, level, maxed, cost, wallet, icon, color):
-        for pid, (lvl, btn) in rows.items():
-            p = table[pid]
-            lvl.config(text=f"Nv {level(pid)}" + (f"/{p['max']}" if p["max"] else ""))
-            if maxed(pid):
-                self.style(btn, "MAX", False, BG2)
-            else:
-                c = cost(pid)
-                self.style(btn, f"{fmt(c)} {icon}", wallet >= c and not self.app.g.challenge, color)
-
-    def refresh(self):
-        g = self.app.g
-        self.refresh_tabs()
-        if self.ind is not None and not self.app.anim.running("tab_indicator"):
-            self.move_indicator(animate=False)      # la largeur de l'onglet a pu changer (✦)
-        if self.tab == "ach":
-            self.app.ach_unseen = 0
-        {"rebirth": self.refresh_rebirth, "transcend": self.refresh_transcend,
-         "ach": self.refresh_achievements, "cards": self.refresh_cards,
-         "chal": self.refresh_challenges}[self.tab](g)
-        st = g.stats
-        fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
-        self.stats.config(text=(
-            f"Multiplicateur global : {fmt_mult(g.mult())}\n"
-            f"Total gagné (toutes parties) : {fmt(g.total_earned)}\n"
-            f"Temps de jeu : {fmt_time(st['play_time'])}   ·   partie en cours : {fmt_time(st['run_time'])}\n"
-            f"Meilleur revenu : {fmt(st['best_income'])}/s   ·   renaissance la plus rapide : {fastest}\n"
-            f"Renaissances (toutes) : {st['rebirths_total']}"
-            + (f"   ·   transcendances : {g.transcendences}" if g.feature("transcend") else "") + "\n"
-            f"Bâtiments construits : {st['buildings_built']}   ·   niveau max : {st['max_level']}"
-            f"   ·   clics : {st['clicks']}"
-            + (f"\nSuccès : {len(g.achievements)}/{len(ACHIEVEMENTS)}"
-               f"   ·   bonus +{(g.achievement_mult() - 1) * 100:.0f} %" if g.feature("achievements") else "")))
-        self.fit()
-        self.app.place_popup(self.win, self.app.star_c)
-
-    def refresh_achievements(self, g):
-        n = len(g.achievements)
-        self.ach_head.config(text=f"{n} / {len(ACHIEVEMENTS)} succès débloqués\n"
-                                  f"Chaque succès : +{ACH_BONUS * 100:g} % de revenus, pour toujours "
-                                  f"(total +{(g.achievement_mult() - 1) * 100:.0f} %)")
-        for aid, tile in self.ach_tiles.items():
-            a = AMAP[aid]
-            if aid in g.achievements:
-                tile.config(text=a["icon"], bg="#4a3d12", fg=GOLD)
-            else:
-                tile.config(text="❔" if a["secret"] else a["icon"], bg=BG2, fg="#55556a")
-
-    def refresh_rebirth(self, g):
-        gain = g.stars_gain()
-        pct = g.star_bonus() * 100
-        b = g.biome_data()
-        biome_line = f"Biome actuel : {b['icon']} {b['name']} — {', '.join(b['desc'])}\n\n" if g.feature("biomes") else ""
-        self.info.config(text=(
-            biome_line +
-            f"Étoiles à dépenser : {fmt(g.stars)}      Gagnées au total : {fmt(g.stars_total)}\n"
-            f"Bonus permanent : +{fmt(g.stars_total * pct)} % de revenus\n"
-            f"Renaissances : {g.rebirths}\n\n"
-            f"Gains de cette partie : {fmt(g.run_earned)}\n"
-            f"Prochaine étoile à : {fmt(g.next_star_at())}"))
-        if gain >= 1:
-            if self.choosing:
-                self.style(self.rb, "Annuler", True, RED)
-            elif not g.feature("biomes"):
-                if time.time() < self.confirm["rebirth"]:
-                    self.style(self.rb, "Sûr ? Re-clique pour renaître (la partie recommence)", True, RED)
-                else:
-                    self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐", True, "#b8860b")
-            else:
-                self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐   (choisir un biome)", True, "#b8860b")
-        else:
-            if self.choosing:
-                self.close_biome_choice()
-            self.style(self.rb, f"Renaissance possible dès {fmt(STAR_UNIT)} gagnés", False, BG2)
-        self.star_note.config(text=f"Dépenser une étoile ne fait pas perdre son bonus de +{pct:g} %.")
-        shown = tuple(pid for pid in self.perk_widgets if g.perk_available(pid))
-        if shown != self._perks_shown:          # un bonus vient d'être débloqué : on l'affiche
-            for pid, ws in self.perk_widgets.items():
-                for w in ws:
-                    w.grid() if pid in shown else w.grid_remove()
-            self._perks_shown = shown
-        hidden = len(self.perk_widgets) - len(shown)
-        self.perk_teaser.config(text=f"🔒  {hidden} autre{'s' if hidden > 1 else ''} bonus arriveront avec tes "
-                                     "prochaines renaissances." if hidden else "")
-        self._shop_rows(self.rows, PMAP, lambda pid: g.perks.get(pid, 0), g.perk_maxed, g.perk_cost,
-                        g.stars, "⭐", ACCENT)
-
-    def refresh_transcend(self, g):
-        gain = g.relics_gain()
-        stars = g.transcend_stars()
-        pending = g.stars_gain()
-        nxt = next((b for b in BUILDINGS if not g.building_unlocked(b["id"])), None)
-        unlock = (f"Prochain bâtiment : {nxt['icon']} {nxt['name']} (transcendance n°{nxt['transcend']})"
-                  if nxt else "Tous les bâtiments sont débloqués")
-        kept = "Productivité" if g.relic("heritage") else "bonus d'étoiles"
-        if stars < TRANSCEND_MIN and not g.transcendences:
-            lines = [f"La Transcendance se débloque à {fmt(TRANSCEND_MIN)} étoiles gagnées.",
-                     f"Tu en as {fmt(stars)}" + (f" (dont +{fmt(pending)} en attente)" if pending else "") + ".",
-                     "", unlock]
-        else:
-            lines = [f"Reliques à dépenser : {fmt(g.relics)}      Gagnées au total : {fmt(g.relics_total)}",
-                     f"Bonus permanent : +{fmt(g.relics_total * RELIC_BONUS * 100)} % de revenus",
-                     f"Transcendances : {g.transcendences}", "",
-                     f"Étoiles comptées : {fmt(stars)}"
-                     + (f"  (dont +{fmt(pending)} de la partie en cours)" if pending else ""),
-                     f"Prochaine relique à : {fmt(g.next_relic_at())} étoiles",
-                     unlock, f"Remet à zéro : argent, étoiles, {kept}, renaissances."]
-        self.t_info.config(text="\n".join(lines))
-        if gain >= 1:
-            if time.time() < self.confirm["transcend"]:
-                self.style(self.tb, "Sûr ? Étoiles et renaissances repartent de zéro", True, RED)
-            else:
-                self.style(self.tb, f"Transcender   →   +{fmt(gain)} ◆", True, "#7b4fd6")
-        else:
-            self.style(self.tb, f"🔒  {fmt(TRANSCEND_MIN)} étoiles requises", False, BG2)
-        self.relic_note.config(
-            text=f"Chaque relique gagnée donne +{RELIC_BONUS * 100:g} % de revenus, même dépensée.")
-        self._shop_rows(self.relic_rows, RMAP, g.relic, g.relic_maxed, g.relic_cost, g.relics, "◆", "#7b4fd6")
 
 
 class App:
@@ -883,6 +77,7 @@ class App:
         self.tip_src = None
         self.tip_widget = None
         self.panel = None
+        self.picker = None
         self.guide = None
         self.toast_win = None
         self.toast_queue = []
@@ -910,7 +105,8 @@ class App:
             gain, t = self.g.offline(time.time() - last_seen)
             if gain >= 1 and t >= 60:
                 self.root.after(600, lambda: self.toast(
-                    f"💤  Pendant ton absence ({fmt_time(t)}) :  +{fmt(gain)}", 7000, GOLD))
+                    f"💤  Bon retour : +{fmt(gain)}\nTes bâtiments ont produit pendant ton absence ({fmt_time(t)}).",
+                    7000, GOLD))
         self.g.check_achievements()     # rattrape les succès déjà mérités (anciennes sauvegardes)
 
         self.t_last = time.time()
@@ -1130,8 +326,8 @@ class App:
             return
         c.delete("all")
         h = c.winfo_height()
-        color = "#ff6b6b" if self.g.challenge else STAR
-        c.create_rectangle(0, 0, w, h, fill="#2a2a33", outline="")
+        color = CORAL if self.g.challenge else STAR
+        c.create_rectangle(0, 0, w, h, fill=BG3, outline="")
         c.create_rectangle(0, 0, max(0, w * self.shown_progress), h, fill=color, outline="")
 
     # ----- tutoriel -----
@@ -1200,7 +396,7 @@ class App:
                          padx=round(8 * s))
         close.pack(side="right", fill="y")
         close.bind("<Button-1>", lambda e, hid=h["id"]: self.dismiss_hint(hid))
-        skip = tk.Label(box, text="Passer le tutoriel", bg=BG2, fg="#6a6a7a", font=(UI, -round(10 * s)),
+        skip = tk.Label(box, text="Passer le tutoriel", bg=BG2, fg=DIM, font=(UI, -round(10 * s)),
                         cursor="hand2", padx=round(10 * s))
         skip.pack(anchor="e", pady=(0, round(3 * s)))
         skip.bind("<Button-1>", lambda e: self.dismiss_hint("skip"))
@@ -1322,7 +518,9 @@ class App:
         g.bind("<B1-Motion>", self.drag_move)
         g.bind("<ButtonRelease-1>", self.drag_end)
         g.bind("<Button-3>", self.grip_menu)
-        self.bind_tip(g, lambda: "Glisser pour déplacer\nClic droit : menu")
+        self.bind_tip(g, lambda: [("head", "⋮", "Taskbar Tycoon", None, None),
+                                  ("keys", [("Glisser", "déplacer la barre", FG),
+                                            ("Clic droit", "guide, sauvegardes, options", MUTED)])])
 
         # argent
         mb = tk.Frame(bar, bg=BG, cursor="hand2", width=round(96 * s), height=Hi)
@@ -1330,14 +528,15 @@ class App:
         mb.pack_propagate(False)
         inner = tk.Frame(mb, bg=BG, cursor="hand2")
         inner.pack(expand=True, fill="x")
+        # hiérarchie : le montant (gros, or) > le revenu (vert) > la jauge de la prochaine étoile
         self.money_lbl = tk.Label(inner, text="", font=(UIB, -round(Hi * 0.36)), fg=GOLD, bg=BG,
-                                  anchor="w", cursor="hand2")
+                                  anchor="w", cursor="hand2", bd=0, pady=0)
         self.money_lbl.pack(fill="x")
         self.rate_lbl = tk.Label(inner, text="", font=(UI, -round(Hi * 0.23)), fg=MUTED, bg=BG,
-                                 anchor="w", cursor="hand2")
+                                 anchor="w", cursor="hand2", bd=0, pady=0)
         self.rate_lbl.pack(fill="x")
-        self.prog_c = tk.Canvas(mb, height=max(2, round(3 * s)), bg=BG, highlightthickness=0, bd=0)
-        self.prog_c.place(relx=0, rely=1.0, anchor="sw", relwidth=0.92, y=-max(1, round(2 * s)))
+        self.prog_c = tk.Canvas(inner, height=max(2, round(3 * s)), bg=BG, highlightthickness=0, bd=0)
+        self.prog_c.pack(fill="x", padx=(0, round(8 * s)), pady=(round(3 * s), 0))
         for w in (mb, inner, self.money_lbl, self.rate_lbl, self.prog_c):
             w.bind("<Button-1>", self.on_money_click)
             self.bind_tip(w, self.money_tip, anchor=mb)
@@ -1358,8 +557,11 @@ class App:
         self.chest_c.bind("<Button-1>", lambda e: self.open_panel("cards"))
         self.chest_c.bind("<Enter>", lambda e: self.set_hover("chest"))
         self.chest_c.bind("<Leave>", lambda e: self.set_hover(None))
-        self.bind_tip(self.chest_c, lambda: f"🎁  {self.g.chests} coffre{'s' if self.g.chests > 1 else ''}"
-                                            " de plans à ouvrir\nClic : ouvrir l'onglet Cartes")
+        self.bind_tip(self.chest_c, lambda: [
+            ("head", "🎁", "Coffres de plans", None, None),
+            ("big", f"x{self.g.chests}", "à ouvrir", ORANGE),
+            ("text", "Chaque coffre contient une carte qui change les règles du jeu.", MUTED),
+            ("sep",), ("keys", [("Clic", "ouvrir l'onglet Cartes", ORANGE)])])
         self.chest_shown = False
 
         self.star_c = tk.Canvas(bar, width=cw, height=Hi, bg=BG, highlightthickness=0, cursor="hand2")
@@ -1375,7 +577,7 @@ class App:
         self.close_c.bind("<Button-1>", lambda e: self.quit())
         self.close_c.bind("<Enter>", lambda e: self.close_c.config(fg=RED))
         self.close_c.bind("<Leave>", lambda e: self.close_c.config(fg=MUTED))
-        self.bind_tip(self.close_c, lambda: "Sauvegarder et quitter")
+        self.bind_tip(self.close_c, lambda: [("keys", [("Clic", "sauvegarder et quitter", FG)])])
 
         self.rebuild_slots()
         root.bind_all("<MouseWheel>", self.on_wheel)
@@ -1620,9 +822,9 @@ class App:
         self.glowing = [i for i, sl in enumerate(g.slots) if sl and g.can_evolve(i) and g.money >= g.evolve_cost(i)]
         frenzy = g.buffs.get("frenzy")
         if frenzy:
-            self.rate_lbl.config(text=f"🔥 x{FRENZY_MULT} · {int(frenzy) + 1} s", fg="#ff9f43")
+            self.rate_lbl.config(text=f"🔥 x{FRENZY_MULT} · {int(frenzy) + 1} s", fg=ORANGE)
         else:
-            self.rate_lbl.config(text=f"+{fmt(g.income())}/s", fg=MUTED)
+            self.rate_lbl.config(text=f"+{fmt(g.income())}/s", fg=GREEN if g.income() > 0 else MUTED)
         for i in range(len(self.slot_canvases)):
             self.draw_slot(i)
         self.draw_plus()
@@ -1630,6 +832,8 @@ class App:
         self.draw_star()
         if self.tip_src and self.tip and not self.hidden:
             self.tip_update()
+        if self.picker:
+            self.picker.refresh()
         if self.panel:
             self.panel.refresh()
         self.announce_unlocks()
@@ -1649,9 +853,8 @@ class App:
             t.overrideredirect(True)
             t.attributes("-topmost", True)
             t.configure(bg=BORDER)
-            self.tip_lbl = tk.Label(t, bg=BG2, fg=FG, justify="left", font=(UI, -round(13 * self.scale)),
-                                    padx=round(9 * self.scale), pady=round(6 * self.scale))
-            self.tip_lbl.pack(padx=1, pady=1)
+            self.tipview = RichTip(t, self.scale)
+            self.tipview.frame.pack(padx=1, pady=1)
         was_hidden = self.tip.state() == "withdrawn" or not getattr(self, "_tip_shown", False)
         self._tip_shown = True
         self.tip_update()
@@ -1664,11 +867,11 @@ class App:
 
     def tip_update(self):
         try:
-            text = self.tip_src()
+            spec = self.tip_src()
         except Exception:
-            text = ""
-        if text != self.tip_lbl.cget("text"):
-            self.tip_lbl.config(text=text)
+            self.on_error(*sys.exc_info())
+            spec = ""
+        self.tipview.render(spec)
         self.place_popup(self.tip, self.tip_widget)
 
     def tip_hide(self):
@@ -1679,92 +882,155 @@ class App:
 
     def money_tip(self):
         g = self.g
-        b = g.biome_data()
-        prog = self.progress_value() * 100
-        goal = "objectif du défi" if g.challenge else "prochaine étoile"
-        return (f"Clic : +{fmt(g.click_value())}\n"
-                f"Revenus : {fmt(g.income())}/s   (multiplicateur {fmt_mult(g.mult())})\n"
-                f"Gagné cette partie : {fmt(g.run_earned)}   ·   {goal} : {prog:.0f} %\n"
-                f"Biome : {b['icon']} {b['name']} — {', '.join(b['desc'])}"
-                + (f"\n⚔ Défi : {CHMAP[g.challenge['id']]['icon']} {CHMAP[g.challenge['id']]['name']} — "
-                   f"{CHMAP[g.challenge['id']]['goal_text']} ({fmt(g.run_earned)} gagnés)" if g.challenge else ""))
+        frenzy = g.buffs.get("frenzy")
+        inc = g.income()
+        spec = [("head", "💰", "Argent", None, None),
+                ("big", f"+{fmt(inc)}/s", f"🔥 Frénésie x{FRENZY_MULT} !" if frenzy else "de revenus",
+                 ORANGE if frenzy else (GREEN if inc > 0 else MUTED)),
+                ("kv", "Multiplicateur global", fmt_mult(g.mult()), GREEN),
+                ("kv", "Gagné cette partie", fmt(g.run_earned), GOLD)]
+        prog = self.progress_value()
+        if g.challenge:
+            c = CHMAP[g.challenge["id"]]
+            spec.append(("bar", prog, CORAL, f"Défi · {c['icon']} {c['name']}",
+                         f"{fmt(g.run_earned)} / {fmt(c['target'])}"))
+        else:
+            spec.append(("bar", prog, STAR, "Vers la prochaine étoile", f"{prog * 100:.0f} %"))
+        if g.feature("biomes"):
+            b = g.biome_data()
+            spec.append(("kv", "Biome", f"{b['icon']} {b['name']}", b["color"] or MUTED))
+        click = "désactivé (défi Zen)" if g.in_challenge("zen") else f"gagner +{fmt(g.click_value())}"
+        spec += [("sep",), ("keys", [("Clic", click, GOLD)])]
+        return spec
 
     def slot_tip(self, i):
         g = self.g
         if i >= len(g.slots):
             return ""
-        if g.coin and g.coin["slot"] == i:
-            return (f"🪙  Pièce dorée !  Clic pour la ramasser (encore {max(0, int(g.coin['left']))} s)\n"
-                    "Frénésie, Jackpot, Coup de main… ou une Étoile filante")
+        coin = g.coin
+        if coin and coin["slot"] == i:
+            left = max(0.0, coin["left"])
+            frac = left / coin.get("life", COIN_LIFETIME)
+            return [("head", "🪙", "Pièce dorée", f"{int(left) + 1} s", GOLD),
+                    ("bar", frac, GOLD if frac > 0.3 else RED, "Temps pour la ramasser", f"{int(left) + 1} s"),
+                    ("text", "Frénésie, Jackpot, Coup de main, Coffre… ou Étoile filante !", MUTED),
+                    ("sep",), ("keys", [("Clic", "la ramasser", GOLD)])]
         s = g.slots[i]
         if s is None:
-            return ("Case libre — clic pour construire\n"
-                    "Les voisins directs se renforcent ou se gênent :\n"
-                    "le menu de construction montre l'effet ici."
-                    + ("\nClic droit sur la poignée ⋮ → Guide des voisins" if g.feature("guide") else ""))
+            keys = [("Clic", "construire ici", FG)]
+            if g.feature("guide"):
+                keys.append(("Clic droit ⋮", "guide des voisins", MUTED))
+            return [("head", "＋", "Case libre", None, None),
+                    ("text", "Ses voisins directs renforceront (vert) ou gêneront (rouge) le bâtiment posé "
+                             "ici : le menu Construire montre l'effet avant d'acheter.", MUTED),
+                    ("sep",), ("keys", keys)]
+
         b = g.form(s)
-        adj = g.adjacency(i)
-        nm = g.next_milestone(s["lvl"])
         tier = s.get("t", 0)
-        lines = [f"{b['icon']}  {b['name']} — niveau {s['lvl']}"
-                 + (f"   ({'★' * tier} évolution de {BMAP[s['b']]['name']})" if tier else ""),
-                 f"Revenu : {fmt(g.slot_income(i))}/s"]
-        if adj:
-            total = {}
-            for label, p in adj:
-                total[label] = total.get(label, 0) + p
-            lines.append("Voisinage : " + ", ".join(f"{p * 100:+.0f} % {label}" for label, p in total.items()))
+        inc, total = g.slot_income(i), g.income()
+        badge = ("★" * tier + "  " if tier else "") + f"Nv {s['lvl']}"
+        spec = [("head", b["icon"], b["name"], badge, GOLD if tier >= 2 else (VIOLET if tier else MUTED))]
+        if inc > 0:
+            pct = inc / total * 100 if total > 0 else 0
+            share = (f"{pct:.0f} % de ta production" if pct >= 9.5 else
+                     f"{pct:.1f} % de ta production" if pct >= 0.1 else "moins de 0.1 % de ta production")
+            spec.append(("big", f"{fmt(inc)}/s", share, GREEN))
+        else:
+            spec.append(("big", "0/s", "ses voisins l'empêchent de produire", RED))
+        if tier:
+            fam = BMAP[s["b"]]
+            spec.append(("text", f"{'★' * tier} Évolution de {fam['icon']} {fam['name']}", VIOLET))
+
+        # ce qui augmente (vert) ou diminue (rouge) son revenu
+        mods = []
+        adj = {}
+        for label, p in g.adjacency(i):
+            adj[label] = adj.get(label, 0) + p
+        for label, p in adj.items():
+            mods.append(("kv", f"Voisin · {label}", f"{p * 100:+.0f} %", GREEN if p > 0 else RED))
+        corner = g.cornerstone_bonus(i)
+        if corner:
+            mods.append(("kv", "Carte · Pierre angulaire", f"+{corner * 100:.0f} %", ORANGE))
+        boost = g.card_value("boost", s["b"])
+        if boost:
+            mods.append(("kv", "Cartes", f"+{boost * 100:.0f} %", ORANGE))
+        bb = g.biome_boost(s["b"])
+        if bb != 1:
+            mods.append(("kv", f"Biome · {g.biome_data()['name']}", f"x{bb:g}", GREEN if bb > 1 else RED))
+        if g.aura_mult() > 1:
+            mods.append(("kv", "Recherche (toute la barre)", f"+{(g.aura_mult() - 1) * 100:.0f} %", GREEN))
         part = g.copy_part(s)
         if part:
             extra = g.copied_income(i) * g.aura_mult() * g.mult()
-            lines.append(f"Écho : copie {part * 100:g} % de ses voisins (+{fmt(extra)}/s)")
-        if g.aura_mult() > 1:
-            lines.append(f"Recherche (toute la barre) : +{(g.aura_mult() - 1) * 100:.0f} %")
+            mods.append(("kv", f"Écho : copie {part * 100:g} % des voisins", f"+{fmt(extra)}/s", INFO))
         if g.aura(s):
-            lines.append(f"Donne +{g.aura(s) * 100:g} % à toute la barre")
-        bb = g.biome_boost(s["b"])
-        if bb != 1:
-            lines.append(f"Biome {g.biome_data()['icon']} : x{bb:g}")
-        boost = g.card_value("boost", s["b"])
-        if boost:
-            lines.append(f"Carte : +{boost * 100:.0f} %")
-        corner = g.cornerstone_bonus(i)
-        if corner:
-            lines.append(f"🏛 Pierre angulaire : +{corner * 100:.0f} %")
+            mods.append(("kv", "Donne à toute la barre", f"+{g.aura(s) * 100:g} %", INFO))
+        if mods:
+            spec += [("sep",)] + mods
+
+        # ce qui arrive ensuite
+        nm = g.next_milestone(s["lvl"])
         if nm:
-            lines.append(f"Revenu x2 au niveau {nm}")
+            prev = max([0] + [m for m in g.milestones() if m <= s["lvl"]])
+            spec.append(("bar", (s["lvl"] - prev) / max(1, nm - prev), GOLD, "Prochain palier : revenu x2",
+                         f"niveau {nm}"))
         nxt = g.next_form(s) if g.feature("evolutions") else None
         if nxt and g.can_evolve(i):
-            lines.append(f"🦋 Évolution possible : {nxt['icon']} {nxt['name']} — {fmt(g.evolve_cost(i))}"
-                         "   (Ctrl+clic)")
+            ok = g.money >= g.evolve_cost(i)
+            spec.append(("kv", f"Évolution : {nxt['icon']} {nxt['name']}", fmt(g.evolve_cost(i)),
+                         VIOLET if ok else RED))
         elif nxt:
-            lines.append(f"🦋 Évolution au niveau {EVOLVE_LEVEL} : {nxt['icon']} {nxt['name']}")
+            spec.append(("kv", "Évolution", f"niveau {EVOLVE_LEVEL} → {nxt['icon']} {nxt['name']}", VIOLET))
+
+        # commandes
         if g.in_challenge("builder"):
-            lines += ["", "⚔ Défi Sans améliorations : niveau 1 obligatoire", "Clic droit : options"]
-            return "\n".join(lines)
-        lines += ["", f"Clic : améliorer — {fmt(g.upgrade_cost(s))}",
-                  "Maj+clic : améliorer au max   ·   Clic droit : options"]
-        return "\n".join(lines)
+            spec += [("sep",), ("text", "⚔ Défi Sans améliorations : tout reste niveau 1.", CORAL),
+                     ("keys", [("Clic droit", "options", MUTED)])]
+            return spec
+        cost = g.upgrade_cost(s)
+        keys = [("Clic · molette ↑", f"améliorer   {fmt(cost)}", GOLD if g.money >= cost else RED)]
+        n, tot = g.upgrade_max_preview(i)
+        if n > 1:
+            keys.append(("Maj+clic", f"+{n} niveaux   {fmt(tot)}", GOLD))
+        if nxt and g.can_evolve(i):
+            keys.append(("Ctrl+clic", "faire évoluer", VIOLET))
+        keys.append(("Clic droit", "déplacer, vendre…", MUTED))
+        spec += [("sep",), ("keys", keys)]
+        return spec
 
     def plus_tip(self):
-        return f"Nouvelle case — {fmt(self.g.slot_cost())}\n({len(self.g.slots)}/{self.g.max_slots()} cases)"
+        g = self.g
+        cost = g.slot_cost()
+        ok = g.money >= cost
+        return [("head", "⊞", "Nouvelle case", f"{len(g.slots)}/{g.max_slots()}", MUTED),
+                ("big", fmt(cost), "le prix", GOLD if ok else RED),
+                ("text", "Une case de plus = un bâtiment de plus… et de nouveaux voisins.", MUTED),
+                ("sep",), ("keys", [("Clic", "acheter" if ok else "pas encore assez d'argent", GOLD if ok else RED)])]
 
     def star_tip(self):
         g = self.g
         gain = g.stars_gain()
-        head = (f"Renaissance disponible : +{fmt(gain)} ⭐" if gain >= 1
-                else f"Renaissance dès {fmt(STAR_UNIT)} gagnés ({fmt(g.run_earned)})")
-        lines = [head, f"Étoiles : {fmt(g.stars)}   ·   bonus +{fmt(g.stars_total * g.star_bonus() * 100)} %"]
+        spec = [("head", "⭐", "Renaissance", None, None)]
+        if gain >= 1:
+            spec.append(("big", f"+{fmt(gain)} ⭐", "à gagner en renaissant", STAR))
+        else:
+            spec.append(("bar", g.run_earned / g.next_star_at(), STAR, "Vers la prochaine étoile",
+                         f"{fmt(g.run_earned)} / {fmt(g.next_star_at())}"))
+        spec.append(("kv", "Étoiles à dépenser", fmt(g.stars), STAR))
+        spec.append(("kv", "Bonus des étoiles", f"+{fmt(g.stars_total * g.star_bonus() * 100)} %", GREEN))
         if g.relics_gain() >= 1:
-            lines.append(f"🌌 Transcendance disponible : +{fmt(g.relics_gain())} ◆")
+            spec.append(("kv", "Transcendance prête", f"+{fmt(g.relics_gain())} ◆", VIOLET))
         elif g.relics_total:
-            lines.append(f"Reliques : {fmt(g.relics)}   ·   bonus +{fmt(g.relics_total * RELIC_BONUS * 100)} %")
-        working = [p["icon"] + " " + p["name"] for p in PERKS
+            spec.append(("kv", "Bonus des reliques", f"+{fmt(g.relics_total * RELIC_BONUS * 100)} %", VIOLET))
+        working = [p["icon"] for p in PERKS
                    if p["id"] in ("foreman", "architect", "accountant") and g.automation_on(p["id"])]
         if working:
-            lines.append("🤖 Au travail : " + ", ".join(working))
-        lines.append("Clic : ouvrir le panneau")
-        return "\n".join(lines)
+            spec.append(("kv", "Automates au travail", " ".join(working), INFO))
+        if g.challenge:
+            c = CHMAP[g.challenge["id"]]
+            spec.append(("kv", "Défi en cours", f"{c['icon']} {c['name']}", CORAL))
+        spec += [("sep",), ("keys", [("Clic", "ouvrir le panneau", FG)])]
+        return spec
 
     # ----- toast -----
     def toast(self, text, ms=4000, color=FG, on_click=None, urgent=False):
@@ -1778,9 +1044,7 @@ class App:
         t.overrideredirect(True)
         t.attributes("-topmost", True)
         t.configure(bg=BORDER)
-        tk.Label(t, text=text, bg=BG2, fg=color, font=(UIB, -round(14 * self.scale)), justify="left",
-                 padx=round(12 * self.scale), pady=round(7 * self.scale),
-                 cursor="hand2" if on_click else "").pack(padx=1, pady=1)
+        self.build_toast(t, text, color, on_click)
         self.place_popup(t, self.money_lbl)
         self.fade_in(t, dy=12, duration=0.24)
 
@@ -1798,26 +1062,60 @@ class App:
             if on_click:
                 on_click()
         t.after(ms, kill)
-        t.bind("<Button-1>", click)
-        for w in t.winfo_children():
+
+        def bind_all_children(w):
             w.bind("<Button-1>", click)
+            for c in w.winfo_children():
+                bind_all_children(c)
+        bind_all_children(t)
+
+    def build_toast(self, t, text, color, on_click):
+        """« ICÔNE  Titre » sur la 1re ligne (en couleur), le reste en gris dessous ; liseré coloré à gauche."""
+        f = Fonts(self.scale)
+        s = self.scale
+        lines = text.split("\n")
+        title, body = lines[0], "\n".join(lines[1:])
+        icon = ""
+        if "  " in title[:4]:                    # « 🏆  Succès : … » -> icône séparée
+            icon, title = title.split("  ", 1)
+        if not body and "   ·   " in title:      # « titre   ·   détail » -> détail en dessous
+            title, body = title.split("   ·   ", 1)
+            body = body.replace("   ·   ", "  ·  ")
+        box = tk.Frame(t, bg=BG2)
+        box.pack(padx=1, pady=1)
+        tk.Frame(box, bg=color, width=max(3, round(3 * s))).pack(side="left", fill="y")
+        if icon:
+            tk.Label(box, text=icon.strip(), font=f.emoji(18), fg=color, bg=BG2) \
+                .pack(side="left", padx=(round(10 * s), 0))
+        txt = tk.Frame(box, bg=BG2)
+        txt.pack(side="left", padx=(round(8 * s), round(12 * s)), pady=round(6 * s))
+        tk.Label(txt, text=title.strip(), font=f(13, True), fg=color, bg=BG2, anchor="w", justify="left") \
+            .pack(anchor="w")
+        if body:
+            tk.Label(txt, text=body.strip(), font=f(11), fg=MUTED, bg=BG2, anchor="w", justify="left",
+                     wraplength=round(440 * s)).pack(anchor="w")
+        if on_click:
+            tk.Label(box, text="›", font=f(18, True), fg=DIM, bg=BG2).pack(side="right", padx=(0, round(10 * s)))
+        for w in [t] + list(t.winfo_children()):
+            w.configure(cursor="hand2" if on_click else "")
 
     # ----- pièce dorée -----
     def on_coin(self, g, i, effect, value):
         self.tip_hide()
         self.set_flash(i, GREEN)
         if effect == "frenzy":
-            text, color = f"🔥  Frénésie !  Revenus x{FRENZY_MULT} pendant {value} s", "#ff9f43"
+            text, color = f"🔥  Frénésie : revenus x{FRENZY_MULT}\npendant {value} secondes", ORANGE
         elif effect == "jackpot":
-            text, color = f"💰  Jackpot !  +{fmt(value)}", GOLD
+            text, color = f"💰  Jackpot : +{fmt(value)}", GOLD
         elif effect == "helper":
             b = g.form(g.slots[i])
-            text, color = f"🛠  Coup de main :  {b['icon']} {b['name']} +{value} niveaux", GREEN
+            text, color = f"🛠  Coup de main : +{value} niveaux\npour {b['icon']} {b['name']}", GREEN
         elif effect == "chest":
-            text, color = "🎁  Coffre de plans !  (onglet 🎴 Cartes)", "#ffb340"
+            text, color = "🎁  Coffre de plans !\nÀ ouvrir dans l'onglet 🎴 Cartes", ORANGE
         else:
-            text, color = f"🌠  Étoile filante :  +{fmt(value)} ⭐", STAR
-        self.toast(text, 4000, color, urgent=True)
+            text, color = f"🌠  Étoile filante : +{fmt(value)} ⭐", STAR
+        self.toast(text, 4000, color, urgent=True,
+                   on_click=(lambda: self.open_panel("cards")) if effect == "chest" else None)
         self.burst(i, GOLD)
         tile = self.slot_canvases[i] if i < len(self.slot_canvases) else None
         if effect == "jackpot":
@@ -1849,7 +1147,7 @@ class App:
         g = self.g
         if len(ids) >= 3:                   # vieille sauvegarde : un seul résumé
             names = ", ".join(FMAP[f]["icon"] + " " + FMAP[f]["name"] for f in ids)
-            self.toast(f"✨  {len(ids)} nouveautés débloquées :  {names}", 9000, "#9fd3ff",
+            self.toast(f"✨  {len(ids)} nouveautés débloquées\n{names}", 9000, INFO,
                        on_click=lambda: self.open_panel("rebirth"))
             return
         for fid in ids:
@@ -1861,7 +1159,7 @@ class App:
                 extra = f"  Tu as déjà {g.chests} coffre{'s' if g.chests > 1 else ''} à ouvrir !"
             tab = f.get("tab")
             action = (lambda t=tab: self.open_panel(t)) if tab else (self.show_guide if fid == "guide" else None)
-            self.toast(f"✨  Nouveau : {f['icon']} {f['name']}\n{f['desc']}{extra}", 9000, "#9fd3ff",
+            self.toast(f"✨  Nouveau : {f['icon']} {f['name']}\n{f['desc']}{extra}", 9000, INFO,
                        on_click=action)
 
     def announce_achievements(self):
@@ -1870,10 +1168,11 @@ class App:
         ids, self.ach_pending = self.ach_pending, []
         bonus = len(ids) * ACH_BONUS * 100
         if len(ids) == 1:
-            text = f"🏆  Succès : {AMAP[ids[0]]['name']}   (+{bonus:g} % de revenus)"
+            a = AMAP[ids[0]]
+            text = f"🏆  Succès : {a['name']}\n+{bonus:g} % de revenus pour toujours · {a['desc']}"
         else:
             names = ", ".join(AMAP[a]["name"] for a in ids[:3]) + ("…" if len(ids) > 3 else "")
-            text = f"🏆  {len(ids)} succès débloqués !  (+{bonus:g} %)   {names}"
+            text = f"🏆  {len(ids)} succès débloqués !\n+{bonus:g} % de revenus pour toujours · {names}"
         self.toast(text, 6000, GOLD, on_click=lambda: self.open_panel("ach"))
 
     # ----- menus -----
@@ -1892,48 +1191,31 @@ class App:
             self.menu_open = False
 
     def build_menu(self, e, i):
-        g = self.g
-        m = self.new_menu()
-        m.add_command(label="Construire…", state="disabled")
-        m.add_separator()
-        shown_locked = False
-        teased = False
-        can_transcend = g.transcendences > 0 or g.transcend_stars() >= TRANSCEND_MIN
-        for b in BUILDINGS:
-            if not g.building_unlocked(b["id"]):
-                # Aperçu du prochain bâtiment cosmique, seulement quand la Transcendance est en vue
-                if can_transcend and not teased:
-                    teased = True
-                    n = b["transcend"]
-                    m.add_command(label=f"🔒  {b['icon']}  {b['name']}",
-                                  accelerator=f"{n} transcendance{'s' if n > 1 else ''}", state="disabled")
-                continue
-            cost = g.build_cost(b["id"])
-            ok = g.money >= cost
-            if g.in_challenge("monoculture") and any(s and s["b"] != b["id"] for s in g.slots):
-                continue            # défi : un seul type de bâtiment
-            if not ok and b["cost"] > max(g.money, g.run_earned, 10) * 50:
-                if shown_locked:
-                    continue
-                shown_locked = True
-                m.add_command(label=f"🔒  ???", accelerator=fmt(cost), state="disabled")
-                continue
-            pv = g.placement_preview(i, b["id"])
-            tags = ""
-            if abs(pv["own_pct"]) > 1e-9:
-                tags += f"    {'▲' if pv['own_pct'] > 0 else '▼'} {pv['own_pct'] * 100:+.0f} % ici"
-            if pv["neighbors_delta"] < -1e-9:
-                tags += "    ⚠ gêne les autres"
-            elif pv["neighbors_delta"] > 1e-9:
-                tags += "    ✚ aide les autres"
-            sign = "+" if pv["delta"] >= 0 else "−"
-            m.add_command(label=f"{b['icon']}  {b['name']}    {sign}{fmt(abs(pv['delta']))}/s{tags}",
-                          accelerator=fmt(cost), state="normal" if ok else "disabled",
-                          command=lambda bid=b["id"]: self.do_build(i, bid))
-        if g.feature("guide"):
-            m.add_separator()
-            m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
-        self.popup(m, e)
+        """Menu Construire : tableau gain / voisinage / prix (voir picker.py)."""
+        self.close_picker(animate=False)
+        if i >= len(self.g.slots) or self.g.slots[i] is not None:
+            return
+        self.tip_hide()
+        self.menu_open = True
+        p = self.picker = BuildPicker(self, i)
+        self.place_popup(p.win, self.slot_canvases[i])
+        set_topmost(p.win)
+        self.fade_in(p.win, dy=10, duration=0.18)
+        p.grab()
+
+    def close_picker(self, animate=True):
+        if not self.picker:
+            return
+        p, self.picker = self.picker, None
+        self.menu_open = False
+        try:
+            p.win.grab_release()
+        except tk.TclError:
+            pass
+        if self.hidden or not animate:
+            p.win.destroy()
+        else:
+            self.fade_out(p.win, dy=8, duration=0.14)
 
     def building_menu(self, e, i):
         g = self.g
@@ -2008,21 +1290,23 @@ class App:
         self.after_change(rebuild=True)
         self.cascade_in()
         self.backup("defi")
-        self.toast(f"⚔  Défi lancé : {c['icon']} {c['name']}  —  {c['goal_text']}", 6000, "#ff6b6b")
+        self.toast(f"⚔  Défi lancé : {c['icon']} {c['name']}\nObjectif : {c['goal_text']} · {c['rule']}", 7000,
+                   CORAL)
 
     def on_challenge_done(self, g, cid):
         c = CHMAP[cid]
         self.after_change(rebuild=True)
         self.save()
-        self.toast(f"🏆  Défi réussi : {c['icon']} {c['name']} !   Récompense : {c['reward']}", 8000, GOLD,
-                   urgent=True)
+        self.toast(f"🏆  Défi réussi : {c['icon']} {c['name']} !\nRécompense pour toujours : {c['reward']}", 8000,
+                   GOLD, urgent=True)
 
     def on_challenge_failed(self, g, cid, reason):
         c = CHMAP[cid]
         self.after_change(rebuild=True)
         self.save()
         if reason != "abandon":
-            self.toast(f"⌛  Défi échoué ({reason}) : {c['icon']} {c['name']}", 6000, RED, urgent=True)
+            self.toast(f"⌛  Défi échoué : {c['icon']} {c['name']}\n{reason.capitalize()} · tu peux le retenter "
+                       "depuis l'onglet ⚔ Défis.", 6000, RED, urgent=True)
 
     def on_auto_rebirth(self, g, gain, biome):
         if self.panel:
@@ -2032,8 +1316,8 @@ class App:
         self.cascade_in()
         self.backup("comptable")
         b = g.biome_data()
-        self.toast(f"🧮  Le Comptable a lancé une renaissance :  +{fmt(gain)} ⭐   ·   {b['icon']} {b['name']}",
-                   6000, STAR)
+        self.toast(f"🧮  Renaissance automatique : +{fmt(gain)} ⭐\nLe Comptable a relancé une partie · biome "
+                   f"{b['icon']} {b['name']}", 6000, STAR)
 
     def saves_menu(self, parent):
         sub = self.new_menu(parent)
@@ -2070,7 +1354,8 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.root.update()
-        self.toast(f"📋  Sauvegarde copiée dans le presse-papiers ({len(text)} caractères)", 4000, GREEN)
+        self.toast(f"📋  Sauvegarde copiée\nElle est dans ton presse-papiers ({len(text)} caractères) : "
+                   "colle-la où tu veux pour la garder.", 5000, GREEN)
 
     def import_save(self):
         try:
@@ -2080,7 +1365,7 @@ class App:
         try:
             data = savefile.import_text(text)
         except ValueError as ex:
-            self.toast(f"📥  Import impossible : {ex}", 5000, RED)
+            self.toast(f"📥  Import impossible\n{ex}", 5000, RED)
             return
         summary = (f"{fmt(data.get('total_earned', 0))} gagnés au total · {fmt(data.get('stars_total', 0))} étoiles"
                    f" · {len(data.get('achievements') or {})} succès")
@@ -2105,7 +1390,7 @@ class App:
             os.makedirs(savefile.backups_dir(), exist_ok=True)
             os.startfile(savefile.backups_dir())
         except Exception as ex:
-            self.toast(f"Impossible d'ouvrir le dossier : {ex}", 4000, RED)
+            self.toast(f"📂  Impossible d'ouvrir le dossier\n{ex}", 4000, RED)
 
     def grip_menu(self, e):
         m = self.new_menu()
@@ -2144,12 +1429,13 @@ class App:
 
     def after_change(self, rebuild=False):
         if rebuild:
+            self.close_picker(animate=False)     # les cases ont changé : le menu ouvert n'a plus de sens
             self.rebuild_slots()
         self.refresh_ui()
 
     def on_money_click(self, e):
         if self.g.in_challenge("zen"):
-            self.toast("🧘  Défi Zen : pas de clics !", 2500, MUTED)
+            self.toast("🧘  Défi Zen : pas de clics !\nIci, seuls tes bâtiments produisent.", 2500, CORAL)
             return
         v = self.g.click()
         if v:
@@ -2198,9 +1484,9 @@ class App:
         if g.evolve(i):
             after = g.form(g.slots[i])
             self.set_flash(i, GREEN)
-            self.toast(f"🦋  {before['icon']} {before['name']}  →  {after['icon']} {after['name']} !"
-                       f"   Revenu de base x{TIER_INCOME}" + ("   ·   nouvelle forme !" if new_form else ""),
-                       5000, VIOLET, urgent=True)
+            self.toast(f"🦋  Évolution : {after['icon']} {after['name']} !\n{before['icon']} {before['name']} "
+                       f"devient {after['name']} · revenu de base x{TIER_INCOME}"
+                       + (" · nouvelle forme découverte" if new_form else ""), 5000, VIOLET, urgent=True)
         else:
             self.set_flash(i, RED)
             self.shake(i)
@@ -2297,17 +1583,26 @@ class App:
         close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.close_guide())
-        tk.Label(body, text="Ce que chaque bâtiment reçoit de ses voisins directs (gauche et droite).\n"
-                            "Les effets s'additionnent.  Sur la barre : trait vert = bonus, rouge = malus,\n"
-                            "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné.\n"
-                            f"Les formes évoluées (★) apparaissent ici une fois découvertes "
-                            f"({len(self.g.forms_seen)}/{len(FORMS) - len(BUILDINGS)})."
-                            + (f"\nBiome : {self.g.biome_data()['icon']} {self.g.biome_data()['name']}"
-                               " (compris dans les valeurs)" if self.g.biome != "plains" else "")
-                            + ("\nCartes équipées comprises : " + ", ".join(
-                                f"{CMAP[c]['icon']} {CMAP[c]['name']}" for c in self.g.equipped)
-                               if self.g.equipped else ""),
-                 font=f(11), fg=MUTED, bg=BG, justify="left").pack(anchor="w", pady=(round(4 * s), round(8 * s)))
+        tk.Label(body, text="Ce que chaque bâtiment reçoit de ses voisins directs (à gauche et à droite). "
+                            "Les effets s'additionnent.", font=f(12), fg=FG, bg=BG, justify="left") \
+            .pack(anchor="w", pady=(round(4 * s), round(6 * s)))
+        legend = tk.Frame(body, bg=BG)
+        legend.pack(anchor="w")
+        tk.Label(legend, text="Sur la barre :", font=f(10, True), fg=MUTED, bg=BG).pack(side="left",
+                                                                                       padx=(0, round(6 * s)))
+        for text, color in (("━  bonus", GREEN), ("━  malus", RED), ("━  l'un gagne, l'autre perd", AMBER),
+                            ("▼  bâtiment gêné", CORAL), ("+ %  toute la barre", INFO)):
+            Pill(legend, s, color, text).pack(side="left", padx=(0, round(4 * s)))
+        notes = [f"★ Formes évoluées découvertes : {len(self.g.forms_seen)}/{len(FORMS) - len(BUILDINGS)}"
+                 " (elles apparaissent ici une fois vues)"]
+        if self.g.biome != "plains":
+            b = self.g.biome_data()
+            notes.append(f"Biome {b['icon']} {b['name']} compris dans les valeurs")
+        if self.g.equipped:
+            notes.append("Cartes équipées comprises : "
+                         + ", ".join(f"{CMAP[c]['icon']} {CMAP[c]['name']}" for c in self.g.equipped))
+        tk.Label(body, text="\n".join(notes), font=f(10), fg=MUTED, bg=BG, justify="left") \
+            .pack(anchor="w", pady=(round(6 * s), round(8 * s)))
         grid = tk.Frame(body, bg=BG)
         grid.pack(fill="x")
         rows = []
@@ -2320,7 +1615,7 @@ class App:
             if b["tier"]:       # forme évoluée découverte : sous sa famille, en retrait
                 tk.Label(grid, text=b["icon"], font=(EMOJI, -round(14 * s)), fg="white", bg=b["color"],
                          width=2).grid(row=r, column=0, padx=(round(14 * s), round(8 * s)), pady=pady, sticky="e")
-                tk.Label(grid, text="★" * b["tier"] + " " + b["name"], font=f(12, True), fg=GOLD, bg=BG) \
+                tk.Label(grid, text="★" * b["tier"] + " " + b["name"], font=f(12, True), fg=VIOLET, bg=BG) \
                     .grid(row=r, column=1, sticky="w", padx=(0, round(12 * s)))
                 eff = tk.Frame(grid, bg=BG)
                 eff.grid(row=r, column=2, sticky="w")
@@ -2378,8 +1673,11 @@ class App:
             self.backup("renaissance")
             b = self.g.biome_data()
             chests = Game.chests_for_rebirth(gain)
-            self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐  +{chests} 🎁"
-                       f"   ·   {b['icon']} {b['name']}", 6000, STAR)
+            extra = [f"+{chests} coffre{'s' if chests > 1 else ''} 🎁"] if chests else []
+            if self.g.feature("biomes"):
+                extra.append(f"biome {b['icon']} {b['name']}")
+            self.toast(f"✨  Renaissance n°{self.g.rebirths} : +{fmt(gain)} ⭐\n"
+                       + (" · ".join(extra) or "Tes étoiles augmentent tous tes revenus."), 6000, STAR)
 
     def do_transcend(self):
         g = self.g
@@ -2391,8 +1689,8 @@ class App:
             self.cascade_in()
             self.backup("transcendance")
             new = [b for b in BUILDINGS if g.building_unlocked(b["id"]) and b["id"] not in unlocked_before]
-            extra = "".join(f"   ·   {b['icon']} {b['name']} débloqué" for b in new)
-            self.toast(f"🌌  Transcendance n°{g.transcendences} !  +{fmt(gain)} ◆  +{CHESTS_PER_TRANSCEND} 🎁"
+            extra = "".join(f" · {b['icon']} {b['name']} débloqué" for b in new)
+            self.toast(f"🌌  Transcendance n°{g.transcendences} : +{fmt(gain)} ◆\n+{CHESTS_PER_TRANSCEND} coffres 🎁"
                        f"{extra}", 8000, VIOLET)
 
     def reset_position(self):
@@ -2413,12 +1711,12 @@ class App:
                       f"$s.WorkingDirectory='{q(os.path.dirname(script))}';$s.Save()")
                 subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000,
                                timeout=15)
-                self.toast("Taskbar Tycoon se lancera au démarrage de Windows")
+                self.toast("🚀  Lancement au démarrage activé\nTaskbar Tycoon s'ouvrira avec Windows.", 4000, GREEN)
             elif os.path.exists(STARTUP_LNK):
                 os.remove(STARTUP_LNK)
-                self.toast("Lancement au démarrage désactivé")
+                self.toast("🚀  Lancement au démarrage désactivé", 4000, FG)
         except Exception as ex:
-            self.toast(f"Impossible : {ex}", 5000, RED)
+            self.toast(f"⚠  Impossible de changer le lancement au démarrage\n{ex}", 5000, RED)
 
     def hard_reset(self):
         if messagebox.askyesno("Taskbar Tycoon",
@@ -2477,6 +1775,7 @@ class App:
         if fs and not self.hidden:
             self.hidden = True
             self.tip_hide()
+            self.close_picker()
             self.close_panel()
             self.close_guide()
             self.root.withdraw()
@@ -2515,7 +1814,8 @@ class App:
             return None
         self.g.from_dict(data)
         self.saved_pos = data.get("pos")
-        self.settings.update({k: v for k, v in (data.get("settings") or {}).items() if k in ("anim",)})
+        self.settings.update({k: v for k, v in (data.get("settings") or {}).items()
+                              if k in ("anim", "stats_open")})
         return data.get("last_seen")
 
     def on_error(self, *args):
