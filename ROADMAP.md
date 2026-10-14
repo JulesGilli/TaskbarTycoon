@@ -212,10 +212,32 @@ emplacements de cartes par transcendance.)
 ---
 
 ## Phase 4 — Confort et personnalisation
+
+### ✅ 4.1 Animations et transitions (faites)
+Moteur dans `tycoon/anim.py` (courbes ease-out/back, tweens nommés, testé), boucle d'images à
+60 i/s quand ça bouge, 30 sinon. Option **✨ Animations** (menu de la poignée) pour tout couper.
+- Barre : entrée en fondu depuis la barre des tâches ; tuiles qui rebondissent à la construction,
+  à l'amélioration (même faite par le Contremaître ou l'Architecte) et à l'évolution (éclat blanc +
+  onde violette) ; tremblement sur un refus ; survol progressif ; cascade d'apparition après une
+  renaissance, une transcendance ou un défi ; nouvelle case qui « pousse ».
+- Argent qui défile (en échelle log) au lieu de sauter ; barre de progression sous l'argent vers la
+  prochaine étoile (ou l'objectif du défi) ; « +X » qui s'envolent (clic, Jackpot, pièces).
+- Pièce dorée qui apparaît en rebondissant, flotte et tourne sur elle-même ; onde dorée au ramassage.
+- Lueurs qui respirent (évolution payable, renaissance prête, coffres, transcendance).
+- Fenêtres (panneau, guide, toasts, infobulles) : apparition glissée + fondu, disparition en fondu.
+- Panneau : soulignement qui glisse d'un onglet à l'autre, fondu du contenu, survol des onglets,
+  suspense à l'ouverture d'un coffre (plus long pour un épique/légendaire), éclat des boutons d'achat.
+
+### ✅ 4.2 Confort (fait)
+- Panneau **défilant à la molette** (défilement amorti + ascenseur fin) : il ne dépasse plus de l'écran.
+- **Molette vers le haut sur une tuile = améliorer.**
+- **Sauvegardes de secours** automatiques (renaissance, transcendance, défi, Comptable, toutes les
+  heures ; 10 gardées dans `backups/`), **export/import** par le presse-papiers (texte `TT1:…`),
+  ouverture du dossier — menu 💾 Sauvegardes de la poignée.
+
+### 4.3 Reste à faire
 Thèmes de la barre (débloqués par succès), onglet Stats avec graphique, mode compact,
-molette = améliorer, `save.bak` tournant + export/import en texte.
-**À traiter** : le panneau ⭐ fait ~850 px de haut avec 10 bonus d'étoiles ; sur un écran 1080p
-zoomé à 125 % il chevauche la barre. Piste : boutique repliable ou défilante.
+sons optionnels, coins arrondis des fenêtres (couleur transparente).
 
 ---
 
@@ -225,7 +247,7 @@ zoomé à 125 % il chevauche la barre. Piste : boutique repliable ou défilante.
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
 5. ~~Évolutions~~ ✅ · ~~Biomes~~ ✅ · ~~Automatisation~~ ✅
-6. ~~Défis~~ ✅ · **Confort**
+6. ~~Défis~~ ✅ · ~~Animations et confort~~ ✅ · thèmes, stats, mode compact
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`
 (1ʳᵉ renaissance < 10 min, partie complète entre 30 min et 2 h).

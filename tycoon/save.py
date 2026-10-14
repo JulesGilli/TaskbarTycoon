@@ -4,9 +4,12 @@ Règle d'or : une sauvegarde d'une ancienne version doit toujours se charger.
 Pour changer le format, augmenter SAVE_VERSION et ajouter une fonction dans MIGRATIONS
 qui transforme la version N en N+1.
 """
+import base64
 import json
 import os
 import shutil
+import time
+import zlib
 
 SAVE_VERSION = 9
 
@@ -131,3 +134,56 @@ def write_save(data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f)
     os.replace(tmp, save_path())
+
+
+# ----- sauvegardes de secours -----
+BACKUPS_KEPT = 10
+
+
+def backups_dir():
+    return os.path.join(save_dir(), "backups")
+
+
+def backup_save(tag="auto"):
+    """Copie horodatée de la sauvegarde actuelle ; seules les BACKUPS_KEPT plus récentes sont gardées."""
+    if not os.path.exists(save_path()):
+        return None
+    os.makedirs(backups_dir(), exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(backups_dir(), f"save-{stamp}-{tag}.json")
+    n = 1
+    while os.path.exists(dest):         # deux sauvegardes dans la même seconde
+        n += 1
+        dest = os.path.join(backups_dir(), f"save-{stamp}-{tag}-{n}.json")
+    shutil.copyfile(save_path(), dest)
+    files = sorted(f for f in os.listdir(backups_dir()) if f.startswith("save-") and f.endswith(".json"))
+    for old in files[:-BACKUPS_KEPT]:
+        try:
+            os.remove(os.path.join(backups_dir(), old))
+        except OSError:
+            pass
+    return dest
+
+
+# ----- export / import en texte (presse-papiers) -----
+EXPORT_PREFIX = "TT1:"
+
+
+def export_text(data):
+    """Texte compact à coller ailleurs : préfixe + JSON compressé en base64."""
+    raw = json.dumps(dict(data, version=SAVE_VERSION), separators=(",", ":")).encode("utf-8")
+    return EXPORT_PREFIX + base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
+
+
+def import_text(text):
+    """Inverse d'export_text ; renvoie les données migrées ou lève ValueError."""
+    text = (text or "").strip()
+    if not text.startswith(EXPORT_PREFIX):
+        raise ValueError("ce n'est pas une sauvegarde Taskbar Tycoon")
+    try:
+        data = json.loads(zlib.decompress(base64.b64decode(text[len(EXPORT_PREFIX):])).decode("utf-8"))
+    except Exception as ex:
+        raise ValueError("sauvegarde illisible ou incomplète") from ex
+    if not isinstance(data, dict) or "money" not in data:
+        raise ValueError("sauvegarde illisible ou incomplète")
+    return migrate(data)

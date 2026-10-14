@@ -1,4 +1,5 @@
 """Interface Tkinter : la barre, les infobulles, les menus et le panneau de renaissance."""
+import math
 import os
 import subprocess
 import sys
@@ -6,6 +7,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox
 
+from . import anim
 from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
@@ -69,19 +71,41 @@ class RebirthPanel:
         body = tk.Frame(t, bg=BG, padx=round(16 * s), pady=round(12 * s))
         body.pack(padx=1, pady=1)
 
-        head = tk.Frame(body, bg=BG)
+        head = self.head = tk.Frame(body, bg=BG)
         head.pack(fill="x")
         self.tab_lbls = {}
         for key, text, _ in self.TABS:
             lbl = tk.Label(head, text=text, font=f(14, True), bg=BG, cursor="hand2")
-            lbl.pack(side="left", padx=(0, round(12 * s)))
+            lbl.pack(side="left", padx=(0, round(12 * s)), pady=(0, round(6 * s)))
             lbl.bind("<Button-1>", lambda e, k=key: self.show(k))
+            lbl.bind("<Enter>", lambda e, w=lbl: w.config(fg=FG) if w is not self.tab_lbls.get(self.tab) else None)
+            lbl.bind("<Leave>", lambda e: self.refresh_tabs())
             self.tab_lbls[key] = lbl
         close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
-        close.pack(side="right")
+        close.pack(side="right", padx=(round(10 * s), 0), pady=(0, round(6 * s)))
         close.bind("<Button-1>", lambda e: app.close_panel())
+        close.bind("<Enter>", lambda e: close.config(fg=RED))
+        close.bind("<Leave>", lambda e: close.config(fg=MUTED))
+        # soulignement de l'onglet actif, qui glisse d'un onglet à l'autre
+        self.indicator = tk.Frame(head, bg=STAR, height=max(2, round(2 * s)))
+        self.ind = None
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x")
 
-        host = tk.Frame(body, bg=BG)
+        # contenu défilant (molette) : le panneau ne dépasse jamais de l'écran
+        view = tk.Frame(body, bg=BG)
+        view.pack(fill="x", pady=(round(2 * s), 0))
+        self.canvas = tk.Canvas(view, bg=BG, highlightthickness=0, bd=0)
+        self.canvas.pack(side="left")
+        self.sbar = tk.Canvas(view, width=max(3, round(5 * s)), bg=BG, highlightthickness=0, bd=0)
+        self.sbar.pack(side="left", fill="y", padx=(round(6 * s), 0))
+        self.content = tk.Frame(self.canvas, bg=BG)
+        self.canvas.create_window(0, 0, window=self.content, anchor="nw")
+        self.scroll = 0.0
+        self.scroll_target = 0.0
+        self.overflow = 0
+        self._fit = None
+
+        host = tk.Frame(self.content, bg=BG)
         host.pack(fill="x")
         self.pages = {k: tk.Frame(host, bg=BG) for k, _, _ in self.TABS}
         self._build_rebirth(self.pages["rebirth"])
@@ -90,8 +114,8 @@ class RebirthPanel:
         self._build_cards(self.pages["cards"])
         self._build_challenges(self.pages["chal"])
 
-        self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
-        self.stats.pack(anchor="w", pady=(round(10 * s), 0))
+        self.stats = tk.Label(self.content, justify="left", font=f(11), fg=MUTED, bg=BG)
+        self.stats.pack(anchor="w", pady=(round(10 * s), round(4 * s)))
         self.confirm = {"rebirth": 0.0, "transcend": 0.0}
         self.tab = None
         self.show(tab)
@@ -265,11 +289,30 @@ class RebirthPanel:
 
     def open_chests(self, n):
         g = self.app.g
+        if self.app.anim.running("chest_reveal"):
+            return                      # un coffre est déjà en train de s'ouvrir
         results = []
         while g.chests > 0 and len(results) < n:
             results.append(g.open_chest())
         if not results:
             return
+        if len(results) == 1 and self.app.anim_on():
+            # un peu de suspense : plus long pour un épique ou un légendaire
+            rarity = results[0]["rarity"]
+            wait = {"common": 0.35, "rare": 0.5, "epic": 0.8, "legendary": 1.2}[rarity]
+            self.card_result.config(text="🎁  Ouverture…", fg=MUTED)
+            dots = ["🎁  Ouverture", "🎁  Ouverture.", "🎁  Ouverture..", "🎁  Ouverture..."]
+
+            def tease(p):
+                self.card_result.config(text=dots[int(p * 7) % 4],
+                                        fg=anim.lerp_color(MUTED, RARITIES[rarity][2], p * 0.5))
+            self.app.anim.tween("chest_reveal", wait, tease, ease=anim.linear,
+                                on_done=lambda: self.show_chest_results(results))
+            self.app.after_change()
+            return
+        self.show_chest_results(results)
+
+    def show_chest_results(self, results):
         best = max(results, key=lambda r: RARITY_ORDER.index(r["rarity"]))
         color = RARITIES[best["rarity"]][2]
         if len(results) == 1:
@@ -298,6 +341,9 @@ class RebirthPanel:
                 text += f"\n+{frags} 🔹 de doublons"
             self.selected_card = best["cid"]
         self.card_result.config(text=text, fg=color)
+        if self.app.anim_on():      # révélation : du blanc vers la couleur de la rareté
+            self.app.anim.tween("chest_color", 0.6, lambda p: self.card_result.config(
+                fg=anim.lerp_color("#ffffff", color, p), bg=anim.lerp_color(shade(color, 0.45), BG2, p)))
         if best["rarity"] == "legendary":
             c = CMAP[best["cid"]]
             self.app.toast(f"✨  LÉGENDAIRE !  {c['icon']} {c['name']}", 6000, RARITIES["legendary"][2],
@@ -519,17 +565,90 @@ class RebirthPanel:
                 text = f"🔒 {a['name']} — {a['desc']}"
         self.ach_info.config(text=text)
 
+    # ----- défilement et onglets -----
+    def fit(self):
+        """Ajuste la zone visible au contenu, sans dépasser la place disponible à l'écran."""
+        self.content.update_idletasks()
+        cw, ch = self.content.winfo_reqwidth(), self.content.winfo_reqheight()
+        avail = self.app.popup_room() - self.head.winfo_reqheight() - round(34 * self.s)
+        vh = max(round(220 * self.s), min(ch, avail))
+        if (cw, vh, ch) != self._fit:
+            self._fit = (cw, vh, ch)
+            self.canvas.config(width=cw, height=vh, scrollregion=(0, 0, cw, ch))
+        self.overflow = max(0, ch - vh)
+        self.scroll_target = min(self.scroll_target, self.overflow)
+        if self.scroll > self.overflow:
+            self.scroll = self.overflow
+        self.apply_scroll()
+
+    def apply_scroll(self):
+        if not self._fit:
+            return
+        cw, vh, ch = self._fit
+        self.canvas.yview_moveto(self.scroll / ch if ch else 0)
+        sb = self.sbar
+        sb.delete("all")
+        if self.overflow > 0:
+            w = int(sb["width"])
+            thumb = max(round(24 * self.s), vh * vh / ch)
+            y = (vh - thumb) * (self.scroll / self.overflow)
+            rrect(sb, 0, y, w, y + thumb, max(2, w // 2), fill="#4a4a5c", outline="")
+
+    def on_wheel(self, delta):
+        if self.overflow <= 0:
+            return
+        start = self.scroll
+        self.scroll_target = max(0.0, min(self.overflow, self.scroll_target - delta / 120 * 90 * self.s))
+        target = self.scroll_target
+
+        def step(p):
+            self.scroll = anim.lerp(start, target, p)
+            self.apply_scroll()
+        self.app.anim.tween("panel_scroll", 0.22, step, ease=anim.ease_out_cubic)
+
+    def refresh_tabs(self):
+        g = self.app.g
+        ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
+                 "ach": self.app.ach_unseen > 0, "cards": g.chests > 0, "chal": bool(g.challenge)}
+        for key, text, color in self.TABS:
+            self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
+                                      fg=color if key == self.tab else MUTED)
+
+    def move_indicator(self, animate=True):
+        lbl = self.tab_lbls[self.tab]
+        self.head.update_idletasks()
+        x, w = lbl.winfo_x(), lbl.winfo_width()
+        y = lbl.winfo_y() + lbl.winfo_height() - round(3 * self.s)
+        color = {k: c for k, _, c in self.TABS}[self.tab]
+        if self.ind is None or not animate or not self.app.anim_on():
+            self.indicator.place(x=x, y=y, width=w)
+            self.indicator.config(bg=color)
+        else:
+            x0, w0, c0 = self.ind
+
+            def step(p):
+                self.indicator.place(x=anim.lerp(x0, x, p), y=y, width=anim.lerp(w0, w, p))
+                self.indicator.config(bg=anim.lerp_color(c0, color, p))
+            self.app.anim.tween("tab_indicator", 0.26, step, ease=anim.ease_out_back)
+        self.ind = (x, w, color)
+
     # ----- actions -----
     def show(self, tab):
         if tab == self.tab:
             return
+        switching = self.tab is not None
         for page in self.pages.values():
             page.pack_forget()
         self.pages[tab].pack(fill="x")
         self.tab = tab
         if tab == "ach":
             self.app.ach_unseen = 0
+        self.scroll = self.scroll_target = 0.0
+        self.refresh_tabs()
+        self.move_indicator(animate=switching)     # avant refresh(), qui sinon le recalerait d'un coup
         self.refresh()
+        if switching and self.app.anim_on():       # fondu léger du contenu
+            self.app.anim.tween("panel_tab", 0.2, lambda p: self.win.attributes("-alpha", 0.78 + 0.22 * p))
 
     @staticmethod
     def style(btn, text, enabled, color):
@@ -558,14 +677,22 @@ class RebirthPanel:
             self.confirm[kind] = time.time() + 3
         self.refresh()
 
+    def flash_button(self, btn):
+        if not self.app.anim_on():
+            return
+        base = btn.cget("bg")
+        self.app.anim.tween(f"btn{id(btn)}", 0.35, lambda p: btn.config(bg=anim.lerp_color("#ffffff", base, p)))
+
     def buy(self, pid):
         if self.app.g.buy_perk(pid):
             self.app.after_change(rebuild=(pid == "land"))
+            self.flash_button(self.rows[pid][1])
         self.refresh()
 
     def buy_relic(self, rid):
         if self.app.g.buy_relic(rid):
             self.app.after_change()
+            self.flash_button(self.relic_rows[rid][1])
         self.refresh()
 
     # ----- affichage -----
@@ -581,11 +708,9 @@ class RebirthPanel:
 
     def refresh(self):
         g = self.app.g
-        ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
-                 "ach": self.app.ach_unseen > 0, "cards": g.chests > 0, "chal": bool(g.challenge)}
-        for key, text, color in self.TABS:
-            self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
-                                      fg=color if key == self.tab else MUTED)
+        self.refresh_tabs()
+        if self.ind is not None and not self.app.anim.running("tab_indicator"):
+            self.move_indicator(animate=False)      # la largeur de l'onglet a pu changer (✦)
         if self.tab == "ach":
             self.app.ach_unseen = 0
         {"rebirth": self.refresh_rebirth, "transcend": self.refresh_transcend,
@@ -603,6 +728,7 @@ class RebirthPanel:
             f"   ·   clics : {st['clicks']}\n"
             f"Succès : {len(g.achievements)}/{len(ACHIEVEMENTS)}"
             f"   ·   bonus +{(g.achievement_mult() - 1) * 100:.0f} %"))
+        self.fit()
         self.app.place_popup(self.win, self.app.star_c)
 
     def refresh_achievements(self, g):
@@ -687,7 +813,13 @@ class App:
         self.g.on("challenge_start", self.on_challenge_start)
         self.g.on("challenge_done", self.on_challenge_done)
         self.g.on("challenge_failed", self.on_challenge_failed)
+        # chaque construction / amélioration / évolution s'anime, même faite par un automate
+        self.g.on("build", lambda g, i, **d: self.pop(i, "build"))
+        self.g.on("upgrade", lambda g, i, **d: self.pop(i, "bump"))
+        self.g.on("evolve", lambda g, i, **d: (self.pop(i, "evolve"), self.burst(i, VIOLET)))
+        self.g.on("coin_spawn", lambda g, i: self.coin_appears())
         self.saved_pos = None
+        self.settings = {"anim": True}
         last_seen = self.load()
 
         self.root = root = tk.Tk()
@@ -710,9 +842,20 @@ class App:
         self.guide = None
         self.toast_win = None
         self.toast_queue = []
-        self.pulse = False
         self.drag = None
         self.slot_canvases = []
+        # animation
+        self.anim = anim.Animator()
+        self.anim.enabled = self.settings.get("anim", True)
+        self.fx = {}                    # effets par case : échelle, décalage, survol, éclat, onde
+        self.dirty = set()              # éléments à redessiner à la prochaine image
+        self.glowing = []               # cases dont l'évolution est payable (lueur violette)
+        self.shown_money = None         # argent affiché (rattrape la vraie valeur en douceur)
+        self.shown_progress = 0.0
+        self.coin_in = 1.0              # apparition de la pièce dorée (0 -> 1)
+        self.floats = []                # petites fenêtres « +X » qui s'envolent
+        self._last_frame = time.perf_counter()
+        self._last_backup = time.time()
 
         self.compute_metrics()
         self.build_ui()
@@ -731,6 +874,216 @@ class App:
         self.refresh_loop()
         self.watch_loop()
         self.autosave_loop()
+        self.entrance()
+        self.frame_loop()
+
+    # ----- animation -----
+    def anim_on(self):
+        return self.settings.get("anim", True)
+
+    def glow(self, period, phase=0.0):
+        """Lueur qui respire (0 -> 1), figée à mi-hauteur si les animations sont coupées."""
+        return anim.wave(period, phase=phase) if self.anim_on() else 0.6
+
+    def fx_of(self, i):
+        return self.fx.setdefault(i, {"scale": 1.0, "dx": 0.0, "hover": 0.0, "flash": 0.0, "burst": None})
+
+    def mark(self, key):
+        self.dirty.add(key)
+
+    def tile_tween(self, i, name, duration, fn, ease=anim.ease_out_cubic, delay=0.0):
+        def step(p):
+            fn(self.fx_of(i), p)
+            self.mark(i)
+        self.anim.tween(f"{name}{i}", duration, step, ease=ease, delay=delay)
+
+    def pop(self, i, kind="bump", delay=0.0):
+        """Petit rebond d'une tuile : bump (amélioration), build, evolve, in (apparition en cascade)."""
+        start, dur = {"bump": (1.13, 0.26), "build": (0.55, 0.38), "evolve": (0.35, 0.6),
+                      "in": (0.0, 0.42)}[kind]
+        fx = self.fx_of(i)
+        fx["scale"] = start
+        ease = anim.ease_out_cubic if kind == "bump" else anim.ease_out_back
+        self.tile_tween(i, "pop", dur, lambda f, p: f.__setitem__("scale", anim.lerp(start, 1.0, p)),
+                        ease=ease, delay=delay)
+        if kind in ("build", "evolve"):
+            fx["flash"] = 1.0
+            self.tile_tween(i, "flash", 0.45, lambda f, p: f.__setitem__("flash", 1 - p), delay=delay)
+        self.mark(i)
+
+    def shake(self, i):
+        """Refus (pas assez d'argent) : la tuile tremble."""
+        amp = self.S * 0.12
+        self.tile_tween(i, "shake", 0.3,
+                        lambda f, p: f.__setitem__("dx", math.sin(p * math.pi * 6) * (1 - p) * amp),
+                        ease=anim.linear)
+
+    def burst(self, i, color):
+        """Onde qui part de la tuile (pièce ramassée, évolution...)."""
+        def fn(f, p):
+            f["burst"] = (p, color) if p < 1 else None
+        self.tile_tween(i, "burst", 0.5, fn, ease=anim.ease_out_cubic)
+
+    def cascade_in(self):
+        """Après une renaissance : les cases apparaissent l'une après l'autre."""
+        for i in range(len(self.slot_canvases)):
+            self.pop(i, "in", delay=0.035 * i)
+
+    def coin_appears(self):
+        self.coin_in = 0.0
+        self.anim.tween("coin_in", 0.4, lambda p: setattr(self, "coin_in", p), ease=anim.ease_out_back)
+        self.refresh_ui()
+
+    def float_text(self, text, color=GOLD, anchor=None, big=False):
+        """« +X » qui s'envole au-dessus de la barre (ou en dessous si elle est en haut de l'écran)."""
+        if not self.anim_on() or self.hidden:
+            return
+        while len(self.floats) >= 6:
+            old = self.floats.pop(0)
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+        s = self.scale
+        t = tk.Toplevel(self.root)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        t.configure(bg=shade(color, 0.6))
+        tk.Label(t, text=text, fg=color, bg=BG2, font=(UIB, -round((17 if big else 13) * s)),
+                 padx=round(7 * s), pady=round(1 * s)).pack(padx=1, pady=1)
+        t.update_idletasks()
+        w, h = t.winfo_reqwidth(), t.winfo_reqheight()
+        anchor = anchor or self.money_lbl
+        x = anchor.winfo_rootx() + anchor.winfo_width() // 2 - w // 2
+        ry = self.root.winfo_rooty()
+        above = ry > self.root.winfo_screenheight() // 2
+        y0 = ry - h - 4 if above else ry + self.root.winfo_height() + 4
+        rise = round(34 * s) * (-1 if above else 1)
+        t.attributes("-alpha", 0.0)
+        t.geometry(f"+{x}+{y0}")
+        self.floats.append(t)
+
+        def step(p):
+            t.geometry(f"+{x}+{int(y0 + rise * p)}")
+            t.attributes("-alpha", min(1.0, p / 0.12) * (1 - max(0.0, (p - 0.55) / 0.45)))
+
+        def done():
+            if t in self.floats:
+                self.floats.remove(t)
+            t.destroy()
+        self.anim.tween(f"float{id(t)}", 1.0, step, ease=anim.ease_out_cubic, on_done=done)
+
+    def fade_in(self, win, dy=14, duration=0.22):
+        """Apparition d'une fenêtre : glisse de dy pixels vers sa place en devenant opaque."""
+        dy = round(dy * self.scale)
+        win._dy = dy
+
+        def step(p):
+            win._dy = dy * (1 - p)
+            win.attributes("-alpha", p)
+            if getattr(win, "_anchor", None) is not None:
+                self.place_popup(win, win._anchor)
+        win.attributes("-alpha", 0.0 if self.anim_on() else 1.0)
+        self.anim.tween(f"fade{id(win)}", duration, step, ease=anim.ease_out_cubic)
+
+    def fade_out(self, win, dy=10, duration=0.16):
+        """Disparition puis destruction de la fenêtre."""
+        dy = round(dy * self.scale)
+
+        def step(p):
+            win._dy = dy * p
+            win.attributes("-alpha", 1 - p)
+            if getattr(win, "_anchor", None) is not None:
+                self.place_popup(win, win._anchor)
+        self.anim.tween(f"fade{id(win)}", duration, step, ease=anim.ease_in_out_cubic,
+                        on_done=lambda: win.destroy())
+
+    def entrance(self):
+        """Au lancement, la barre monte depuis la barre des tâches en apparaissant."""
+        x, y = self.saved_pos
+        drop = round(self.H * 0.8)
+        self.root.attributes("-alpha", 0.0 if self.anim_on() else 1.0)
+
+        def step(p):
+            self.root.geometry(f"+{x}+{int(y + drop * (1 - p))}")
+            self.root.attributes("-alpha", p)
+        self.anim.tween("entrance", 0.5, step, ease=anim.ease_out_cubic, delay=0.05)
+
+    def frame_loop(self):
+        """Boucle d'images : animations, argent qui défile, lueurs. 60 i/s quand ça bouge, sinon 30."""
+        now = time.perf_counter()
+        dt = min(0.2, now - self._last_frame)
+        self._last_frame = now
+        try:
+            self.anim.tick(now)
+            if not self.hidden:
+                self.update_money_display(dt)
+                keys = set(self.dirty)
+                self.dirty.clear()
+                g = self.g
+                if self.anim_on():
+                    if g.coin:
+                        keys.add(g.coin["slot"])
+                    keys.update(self.glowing)
+                    if g.stars_gain() >= 1 or g.relics_gain() >= 1:
+                        keys.add("star")
+                    if g.chests:
+                        keys.add("chest")
+                for k in keys:
+                    if isinstance(k, int):
+                        if k < len(self.slot_canvases) and k < len(g.slots):
+                            self.draw_slot(k)
+                    elif k == "star":
+                        self.draw_star()
+                    elif k == "chest":
+                        self.draw_chest()
+                    elif k == "plus":
+                        self.draw_plus()
+        except Exception:
+            self.on_error(*sys.exc_info())
+        self.root.after(16 if (self.anim.active() or self.dirty) else 33, self.frame_loop)
+
+    def update_money_display(self, dt):
+        """L'argent affiché rattrape le vrai montant (en échelle log : ça marche de 10 à 1e30)."""
+        g = self.g
+        target = max(0.0, g.money)
+        shown = self.shown_money
+        if shown is None or not self.anim_on() or shown <= 0 or target <= 0:
+            shown = target
+        else:
+            ls, lt = math.log10(shown + 1), math.log10(target + 1)
+            ls = anim.smooth_towards(ls, lt, dt, speed=12.0)
+            shown = target if abs(ls - lt) < 1e-4 else 10 ** ls - 1
+        self.shown_money = shown
+        text = fmt(shown)
+        if self.money_lbl.cget("text") != text:
+            self.money_lbl.config(text=text)
+        # barre de progression : prochaine étoile, ou objectif du défi
+        prog = self.progress_value()
+        if prog < self.shown_progress - 0.3:     # étoile gagnée : la barre repart de zéro
+            self.shown_progress = prog
+        self.shown_progress = (anim.smooth_towards(self.shown_progress, prog, dt, speed=8.0)
+                               if self.anim_on() else prog)
+        self.draw_progress()
+
+    def progress_value(self):
+        g = self.g
+        if g.challenge:
+            target = CHMAP[g.challenge["id"]]["target"]
+            return min(1.0, math.log10(1 + max(0.0, g.run_earned)) / math.log10(1 + target))
+        raw = math.sqrt(max(0.0, g.run_earned) / STAR_UNIT) * g.star_gain_mult()
+        return raw - math.floor(raw)
+
+    def draw_progress(self):
+        c = self.prog_c
+        w = c.winfo_width()
+        if w <= 1:
+            return
+        c.delete("all")
+        h = c.winfo_height()
+        color = "#ff6b6b" if self.g.challenge else STAR
+        c.create_rectangle(0, 0, w, h, fill="#2a2a33", outline="")
+        c.create_rectangle(0, 0, max(0, w * self.shown_progress), h, fill=color, outline="")
 
     # ----- géométrie -----
     def compute_metrics(self):
@@ -763,7 +1116,14 @@ class App:
         self.root.geometry(f"+{int(pos[0])}+{int(pos[1])}")
         self.saved_pos = (int(pos[0]), int(pos[1]))
 
+    def popup_room(self):
+        """Hauteur disponible pour une fenêtre au-dessus (ou en dessous) de la barre."""
+        ry, sh = self.root.winfo_rooty(), self.root.winfo_screenheight()
+        return ry - 14 if ry > sh // 2 else sh - ry - self.root.winfo_height() - 14
+
     def place_popup(self, win, anchor_widget):
+        win._anchor = anchor_widget
+        dy = getattr(win, "_dy", 0)
         win.update_idletasks()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
         ax = anchor_widget.winfo_rootx() + anchor_widget.winfo_width() // 2
@@ -772,10 +1132,10 @@ class App:
         x = min(max(0, ax - w // 2), max(0, sw - w))
         sh = self.root.winfo_screenheight()
         if ry > sh // 2:            # barre en bas : au-dessus, quitte à toucher le haut de l'écran
-            y = max(0, ry - h - 6)
+            y = max(0, ry - h - 6) + dy
         else:                       # barre en haut : en dessous
-            y = ry + self.root.winfo_height() + 6
-        win.geometry(f"+{x}+{y}")
+            y = ry + self.root.winfo_height() + 6 - dy
+        win.geometry(f"+{x}+{int(y)}")
 
     # ----- construction de la barre -----
     def build_ui(self):
@@ -811,7 +1171,9 @@ class App:
         self.rate_lbl = tk.Label(inner, text="", font=(UI, -round(Hi * 0.23)), fg=MUTED, bg=BG,
                                  anchor="w", cursor="hand2")
         self.rate_lbl.pack(fill="x")
-        for w in (mb, inner, self.money_lbl, self.rate_lbl):
+        self.prog_c = tk.Canvas(mb, height=max(2, round(3 * s)), bg=BG, highlightthickness=0, bd=0)
+        self.prog_c.place(relx=0, rely=1.0, anchor="sw", relwidth=0.92, y=-max(1, round(2 * s)))
+        for w in (mb, inner, self.money_lbl, self.rate_lbl, self.prog_c):
             w.bind("<Button-1>", self.on_money_click)
             self.bind_tip(w, self.money_tip, anchor=mb)
 
@@ -851,6 +1213,22 @@ class App:
         self.bind_tip(self.close_c, lambda: "Sauvegarder et quitter")
 
         self.rebuild_slots()
+        root.bind_all("<MouseWheel>", self.on_wheel)
+
+    def on_wheel(self, e):
+        """Molette : fait défiler le panneau, ou améliore la tuile survolée (molette vers le haut)."""
+        w = e.widget
+        if isinstance(w, str):
+            return
+        root = str(self.panel.win) if self.panel else None
+        if root and (str(w) == root or str(w).startswith(root + ".")):
+            self.panel.on_wheel(e.delta)
+            return "break"
+        if w in self.slot_canvases and e.delta > 0:
+            i = self.slot_canvases.index(w)
+            if self.g.slots[i]:
+                self.do_upgrade(i, 1)
+            return "break"
 
     def rebuild_slots(self):
         for c in self.slot_canvases:
@@ -878,25 +1256,31 @@ class App:
     def draw_slot(self, i):
         c, g = self.slot_canvases[i], self.g
         c.delete("all")
-        S, p, gap, Hi = self.S, self.pad, self.gap, self.Hi
-        x1, y1 = gap // 2, p
-        x2, y2 = x1 + S, y1 + S
-        r = max(4, S // 5)
-        hover = self.hover == i
+        S0, p, gap, Hi = self.S, self.pad, self.gap, self.Hi
+        fx = self.fx_of(i)
+        scale = max(0.0, fx["scale"])
+        if scale < 0.04:                # pas encore apparue (cascade)
+            return
+        S = S0 * scale
+        cxm, cym = gap / 2 + S0 / 2 + fx["dx"], p + S0 / 2
+        x1, y1, x2, y2 = cxm - S / 2, cym - S / 2, cxm + S / 2, cym + S / 2
+        r = max(3, S / 5)
+        hov = fx["hover"]
         fl = self.flash.get(i)
         flash_col = fl[1] if fl and fl[0] > time.time() else None
         s = g.slots[i]
         if s is None:
-            rrect(c, x1, y1, x2, y2, r, fill="#2c2c36" if hover else BG2,
-                  outline=flash_col or ("#55556a" if hover else "#383846"), width=1)
+            rrect(c, x1, y1, x2, y2, r, fill=anim.lerp_color(BG2, "#2e2e3a", hov),
+                  outline=flash_col or anim.lerp_color("#383846", "#5a5a70", hov), width=1)
             if g.card_value("bridge") and 0 < i < len(g.slots) - 1 and g.slots[i - 1] and g.slots[i + 1]:
                 link = self.link_color(i - 1, i + 1)
                 if link:   # le Pont relie les deux voisins par-dessus cette case
                     cy = (y1 + y2) / 2
                     lh = max(1, round(S * 0.05))
-                    c.create_rectangle(0, cy - lh, S + gap, cy + lh, fill=link, outline="")
-            c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 1, text="+", fill=FG if hover else MUTED,
-                          font=(UI, -round(S * 0.5)))
+                    c.create_rectangle(0, cy - lh, S0 + gap, cy + lh, fill=link, outline="")
+            c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 1, text="+", fill=anim.lerp_color(MUTED, FG, hov),
+                          font=(UI, -max(1, round(S * 0.5))))
+            self.draw_burst(c, fx, (x1 + x2) / 2, (y1 + y2) / 2)
             self.draw_coin(c, i, x1, y1, x2, y2)
             return
         b = g.form(s)
@@ -905,54 +1289,74 @@ class App:
         cy = (y1 + y2) / 2
         # liens de voisinage : vert = bonus, rouge = malus, orange = l'un gagne et l'autre perd
         lh = max(2, round(S * 0.07))
-        for j, xa, xb in ((i - 1, 0, x1 + r), (i + 1, x2 - r, S + gap)):
+        for j, xa, xb in ((i - 1, 0, x1 + r), (i + 1, x2 - r, S0 + gap)):
             link = self.link_color(i, j)
             if link:
                 c.create_rectangle(xa, cy - lh, xb, cy + lh, fill=link, outline="")
-        fill = shade(col, 1.25) if (hover or flash_col == GREEN) else col
+        fill = anim.lerp_color(col, shade(col, 1.25), max(hov, 1.0 if flash_col == GREEN else 0.0))
+        if fx["flash"] > 0:             # éclat blanc à la construction / évolution
+            fill = anim.lerp_color(fill, "#ffffff", fx["flash"] * 0.75)
         evolve_ready = g.can_evolve(i) and g.money >= g.evolve_cost(i)
         if flash_col == RED:
             outline, width = RED, 2
-        elif evolve_ready:      # évolution payable : contour violet qui pulse
-            outline, width = (VIOLET if self.pulse else shade(VIOLET, 0.7)), 2
+        elif evolve_ready:      # évolution payable : contour violet qui respire
+            outline, width = anim.lerp_color(shade(VIOLET, 0.55), VIOLET, self.glow(1.4, phase=i * 0.07)), 2
         elif tier >= 2:
             outline, width = GOLD, 2
         else:
             outline, width = shade(col, 1.5), 1
         rrect(c, x1, y1, x2, y2, r, fill=fill, outline=outline, width=width)
+        cy = (y1 + y2) / 2
         c.create_text((x1 + x2) / 2, cy - S * 0.07, text=b["icon"], fill="white",
-                      font=(EMOJI, -round(S * 0.46)))
+                      font=(EMOJI, -max(1, round(S * 0.46))))
         lvl = str(s["lvl"])
-        lf = (UIB, -round(S * 0.27))
+        lf = (UIB, -max(1, round(S * 0.27)))
         c.create_text(x2 - 2, y2 + 0, anchor="se", text=lvl, fill="#000000", font=lf)
         c.create_text(x2 - 3, y2 - 1, anchor="se", text=lvl, fill="white", font=lf)
         if g.adjacency_mult(i) < 1:   # ce bâtiment est gêné par ses voisins
-            mf = (UIB, -round(S * 0.24))
+            mf = (UIB, -max(1, round(S * 0.24)))
             c.create_text(x1 + 3, y2 + 0, anchor="sw", text="▼", fill="#000000", font=mf)
             c.create_text(x1 + 2, y2 - 1, anchor="sw", text="▼", fill="#ff6b6b", font=mf)
         if g.money >= g.upgrade_cost(s):
             dr = max(3, round(S * 0.09))
             c.create_oval(x2 - 2 * dr - 1, y1 + 1, x2 - 1, y1 + 2 * dr + 1, fill=GREEN, outline=BG)
         if tier:                # un ★ par évolution, en haut à gauche
-            pf = (UIB, -round(S * 0.22))
+            pf = (UIB, -max(1, round(S * 0.22)))
             c.create_text(x1 + 3, y1 + 1, anchor="nw", text="★" * tier, fill="#000000", font=pf)
             c.create_text(x1 + 2, y1, anchor="nw", text="★" * tier, fill=GOLD, font=pf)
+        self.draw_burst(c, fx, (x1 + x2) / 2, cy)
         self.draw_coin(c, i, x1, y1, x2, y2)
+
+    def draw_burst(self, c, fx, cx, cy):
+        if not fx["burst"]:
+            return
+        p, color = fx["burst"]
+        rad = self.S * (0.32 + 0.34 * p)
+        c.create_oval(cx - rad, cy - rad, cx + rad, cy + rad, outline=anim.lerp_color(color, BG, p),
+                      width=max(1, round((1 - p) * 4 * self.scale)))
 
     def draw_coin(self, c, i, x1, y1, x2, y2):
         coin = self.g.coin
         if not coin or coin["slot"] != i:
             return
-        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-        R = self.S * (0.36 if self.pulse else 0.32)
+        now = time.perf_counter()
+        bob = math.sin(now * 2 * math.pi / 1.3) * self.S * 0.04 if self.anim_on() else 0
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2 + bob
+        R = self.S * 0.34 * max(0.0, self.coin_in)
+        if R < 1:
+            return
         # anneau qui se vide : temps restant pour la ramasser
         frac = max(0.0, min(1.0, coin["left"] / coin.get("life", COIN_LIFETIME)))
         ring = R + max(3, self.S * 0.08)
         c.create_arc(cx - ring, cy - ring, cx + ring, cy + ring, start=90, extent=-359.9 * frac,
                      style="arc", outline="#fff3b0" if frac > 0.3 else RED, width=max(2, round(self.S * 0.06)))
-        c.create_oval(cx - R, cy - R, cx + R, cy + R, fill=GOLD, outline="#b8860b", width=2)
-        c.create_oval(cx - R * 0.68, cy - R * 0.68, cx + R * 0.68, cy + R * 0.68, outline="#c99a1c", width=1)
-        c.create_text(cx, cy, text="✦", fill="#7a5a00", font=(UIB, -round(R * 1.1)))
+        spin = abs(math.cos(now * 2 * math.pi / 1.8)) if self.anim_on() else 1.0
+        Rx = R * max(0.12, spin)        # la pièce tourne : elle s'aplatit puis revient
+        face = GOLD if math.cos(now * 2 * math.pi / 1.8) >= 0 or not self.anim_on() else "#e0a920"
+        c.create_oval(cx - Rx, cy - R, cx + Rx, cy + R, fill=face, outline="#b8860b", width=2)
+        if spin > 0.45:
+            c.create_oval(cx - Rx * 0.68, cy - R * 0.68, cx + Rx * 0.68, cy + R * 0.68, outline="#c99a1c", width=1)
+            c.create_text(cx, cy, text="✦", fill="#7a5a00", font=(UIB, -max(1, round(R * 1.1 * spin))))
 
     def link_color(self, i, j):
         g = self.g
@@ -1007,9 +1411,12 @@ class App:
         S, p, gap = self.S, self.pad, self.gap
         x1, y1, x2, y2 = gap // 2, p, gap // 2 + S, p + S
         hover = self.hover == "chest"
-        rrect(c, x1, y1, x2, y2, max(4, S // 5), fill="#4a3412" if (self.pulse or hover) else "#3a2a10",
+        rrect(c, x1, y1, x2, y2, max(4, S // 5),
+              fill="#4a3412" if hover else anim.lerp_color("#33250e", "#4a3412", self.glow(1.8)),
               outline="#ffb340", width=1)
-        c.create_text((x1 + x2) / 2, y1 + S * 0.40, text="🎁", fill="#ffb340", font=(EMOJI, -round(S * 0.42)))
+        hop = -abs(math.sin(time.perf_counter() * math.pi / 1.1)) * S * 0.06 if self.anim_on() else 0
+        c.create_text((x1 + x2) / 2, y1 + S * 0.40 + hop, text="🎁", fill="#ffb340",
+                      font=(EMOJI, -round(S * 0.42)))
         c.create_text((x1 + x2) / 2, y2 - S * 0.15, text=f"x{g.chests}", fill="#ffb340",
                       font=(UIB, -round(S * 0.22)))
 
@@ -1022,8 +1429,8 @@ class App:
         ready = gain >= 1
         hover = self.hover == "star" or self.panel is not None
         if ready:
-            fill = "#5a4810" if (self.pulse or hover) else "#3e320c"
-            outline = STAR
+            fill = "#5a4810" if hover else anim.lerp_color("#3a2f0b", "#5f4c12", self.glow(1.6))
+            outline = anim.lerp_color(shade(STAR, 0.7), STAR, self.glow(1.6))
         else:
             fill = "#2c2c36" if hover else BG2
             outline = "#383846"
@@ -1036,7 +1443,7 @@ class App:
         if g.relics_gain() >= 1:   # Transcendance disponible : pastille violette
             dr = max(3, round(S * 0.10))
             c.create_oval(x1 + 1, y1 + 1, x1 + 2 * dr + 1, y1 + 2 * dr + 1,
-                          fill=VIOLET if self.pulse else shade(VIOLET, 0.7), outline=BG)
+                          fill=anim.lerp_color(shade(VIOLET, 0.6), VIOLET, self.glow(1.2)), outline=BG)
 
     def refresh_ui(self):
         g = self.g
@@ -1045,7 +1452,7 @@ class App:
             self.root.configure(bg=border)
         if len(self.slot_canvases) != len(g.slots):
             self.rebuild_slots()
-        self.money_lbl.config(text=fmt(g.money))
+        self.glowing = [i for i, sl in enumerate(g.slots) if sl and g.can_evolve(i) and g.money >= g.evolve_cost(i)]
         frenzy = g.buffs.get("frenzy")
         if frenzy:
             self.rate_lbl.config(text=f"🔥 x{FRENZY_MULT} · {int(frenzy) + 1} s", fg="#ff9f43")
@@ -1079,9 +1486,15 @@ class App:
             self.tip_lbl = tk.Label(t, bg=BG2, fg=FG, justify="left", font=(UI, -round(13 * self.scale)),
                                     padx=round(9 * self.scale), pady=round(6 * self.scale))
             self.tip_lbl.pack(padx=1, pady=1)
+        was_hidden = self.tip.state() == "withdrawn" or not getattr(self, "_tip_shown", False)
+        self._tip_shown = True
         self.tip_update()
+        if was_hidden and self.anim_on():
+            self.tip.attributes("-alpha", 0.0)
         self.tip.deiconify()
         set_topmost(self.tip)
+        if was_hidden and self.anim_on():
+            self.anim.tween("tip", 0.13, lambda p: self.tip.attributes("-alpha", p))
 
     def tip_update(self):
         try:
@@ -1094,15 +1507,18 @@ class App:
 
     def tip_hide(self):
         self.tip_src = None
+        self.anim.cancel("tip")
         if self.tip:
             self.tip.withdraw()
 
     def money_tip(self):
         g = self.g
         b = g.biome_data()
+        prog = self.progress_value() * 100
+        goal = "objectif du défi" if g.challenge else "prochaine étoile"
         return (f"Clic : +{fmt(g.click_value())}\n"
                 f"Revenus : {fmt(g.income())}/s   (multiplicateur {fmt_mult(g.mult())})\n"
-                f"Gagné cette partie : {fmt(g.run_earned)}\n"
+                f"Gagné cette partie : {fmt(g.run_earned)}   ·   {goal} : {prog:.0f} %\n"
                 f"Biome : {b['icon']} {b['name']} — {', '.join(b['desc'])}"
                 + (f"\n⚔ Défi : {CHMAP[g.challenge['id']]['icon']} {CHMAP[g.challenge['id']]['name']} — "
                    f"{CHMAP[g.challenge['id']]['goal_text']} ({fmt(g.run_earned)} gagnés)" if g.challenge else ""))
@@ -1200,15 +1616,16 @@ class App:
                  padx=round(12 * self.scale), pady=round(7 * self.scale),
                  cursor="hand2" if on_click else "").pack(padx=1, pady=1)
         self.place_popup(t, self.money_lbl)
+        self.fade_in(t, dy=12, duration=0.24)
 
         def kill(win=t):
             if self.toast_win is not win:
                 return
             self.toast_win = None
-            win.destroy()
+            self.fade_out(win, dy=8, duration=0.18)
             if self.toast_queue:
                 nxt = self.toast_queue.pop(0)
-                self.root.after(200, lambda: self.toast(*nxt))
+                self.root.after(260, lambda: self.toast(*nxt))
 
         def click(e):
             kill()
@@ -1235,6 +1652,14 @@ class App:
         else:
             text, color = f"🌠  Étoile filante :  +{fmt(value)} ⭐", STAR
         self.toast(text, 4000, color, urgent=True)
+        self.burst(i, GOLD)
+        tile = self.slot_canvases[i] if i < len(self.slot_canvases) else None
+        if effect == "jackpot":
+            self.float_text(f"+{fmt(value)}", GOLD, big=True)
+        else:
+            short = {"frenzy": f"🔥 x{FRENZY_MULT}", "helper": f"+{value} niv.", "chest": "🎁 +1",
+                     "shooting_star": f"+{fmt(value)} ⭐"}[effect]
+            self.float_text(short, color, anchor=tile)
         self.refresh_ui()
 
     # ----- succès -----
@@ -1382,6 +1807,8 @@ class App:
         c = CHMAP[cid]
         self.flash.clear()
         self.after_change(rebuild=True)
+        self.cascade_in()
+        self.backup("defi")
         self.toast(f"⚔  Défi lancé : {c['icon']} {c['name']}  —  {c['goal_text']}", 6000, "#ff6b6b")
 
     def on_challenge_done(self, g, cid):
@@ -1403,15 +1830,91 @@ class App:
             self.panel.close_biome_choice()
         self.flash.clear()
         self.after_change(rebuild=True)
-        self.save()
+        self.cascade_in()
+        self.backup("comptable")
         b = g.biome_data()
         self.toast(f"🧮  Le Comptable a lancé une renaissance :  +{fmt(gain)} ⭐   ·   {b['icon']} {b['name']}",
                    6000, STAR)
+
+    def saves_menu(self, parent):
+        sub = self.new_menu(parent)
+        sub.add_command(label="📋  Copier ma sauvegarde (export)", command=self.export_save)
+        sub.add_command(label="📥  Coller une sauvegarde (import)…", command=self.import_save)
+        sub.add_separator()
+        sub.add_command(label="💾  Créer une sauvegarde de secours", command=lambda: self.backup("manuelle", True))
+        sub.add_command(label="📂  Ouvrir le dossier des sauvegardes", command=self.open_backups)
+        return sub
+
+    def toggle_anim(self):
+        on = bool(self.anim_var.get())
+        self.settings["anim"] = on
+        self.anim.enabled = on
+        if not on:
+            self.anim.finish_all()
+        self.save()
+        self.refresh_ui()
+
+    def backup(self, tag="auto", announce=False):
+        self.save()
+        try:
+            path = savefile.backup_save(tag)
+            self._last_backup = time.time()
+        except Exception:
+            self.on_error(*sys.exc_info())
+            path = None
+        if announce:
+            self.toast("💾  Sauvegarde de secours créée" if path else "💾  Impossible de créer la sauvegarde",
+                       3500, GREEN if path else RED)
+
+    def export_save(self):
+        text = savefile.export_text(self.save_data())
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+        self.toast(f"📋  Sauvegarde copiée dans le presse-papiers ({len(text)} caractères)", 4000, GREEN)
+
+    def import_save(self):
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            text = ""
+        try:
+            data = savefile.import_text(text)
+        except ValueError as ex:
+            self.toast(f"📥  Import impossible : {ex}", 5000, RED)
+            return
+        summary = (f"{fmt(data.get('total_earned', 0))} gagnés au total · {fmt(data.get('stars_total', 0))} étoiles"
+                   f" · {len(data.get('achievements') or {})} succès")
+        if not messagebox.askyesno("Taskbar Tycoon", "Remplacer ta partie par celle du presse-papiers ?\n\n"
+                                   f"{summary}\n\nUne sauvegarde de secours de ta partie actuelle sera faite "
+                                   "avant.", parent=self.root):
+            return
+        self.backup("avant-import")
+        self.g.from_dict(data)
+        self.g.coin = None
+        self.g.buffs.clear()
+        self.shown_money = None
+        self.close_panel()
+        self.close_guide()
+        self.after_change(rebuild=True)
+        self.cascade_in()
+        self.save()
+        self.toast("📥  Sauvegarde importée !", 4000, GREEN)
+
+    def open_backups(self):
+        try:
+            os.makedirs(savefile.backups_dir(), exist_ok=True)
+            os.startfile(savefile.backups_dir())
+        except Exception as ex:
+            self.toast(f"Impossible d'ouvrir le dossier : {ex}", 4000, RED)
 
     def grip_menu(self, e):
         m = self.new_menu()
         m.add_command(label="📖  Guide des voisins", command=self.show_guide)
         m.add_cascade(label="🤖  Automatisation", menu=self.automation_menu(m))
+        m.add_cascade(label="💾  Sauvegardes", menu=self.saves_menu(m))
+        self.anim_var = tk.BooleanVar(value=self.anim_on())
+        m.add_checkbutton(label="✨  Animations", variable=self.anim_var, command=self.toggle_anim)
         m.add_separator()
         m.add_command(label="Replacer sur la barre des tâches", command=self.reset_position)
         self.startup_var = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
@@ -1428,8 +1931,14 @@ class App:
         self.root.after(200, self.refresh_ui)
 
     def set_hover(self, key):
-        self.hover = key
-        self.refresh_ui()
+        prev, self.hover = self.hover, key
+        for k, target in ((prev, 0.0), (key, 1.0)):
+            if isinstance(k, int):
+                start = self.fx_of(k)["hover"]
+                self.tile_tween(k, "hov", 0.14,
+                                lambda f, p, a=start, b=target: f.__setitem__("hover", anim.lerp(a, b, p)))
+            elif k is not None:
+                self.mark(k)
 
     def after_change(self, rebuild=False):
         if rebuild:
@@ -1440,7 +1949,9 @@ class App:
         if self.g.in_challenge("zen"):
             self.toast("🧘  Défi Zen : pas de clics !", 2500, MUTED)
             return
-        self.g.click()
+        v = self.g.click()
+        if v:
+            self.float_text(f"+{fmt(v)}", GOLD)
         self.money_lbl.config(fg="white")
         self.root.after(110, lambda: self.money_lbl.config(fg=GOLD))
         self.refresh_ui()
@@ -1470,7 +1981,10 @@ class App:
         self.refresh_ui()
 
     def do_upgrade(self, i, n):
-        self.set_flash(i, GREEN if self.g.upgrade(i, n) else RED)
+        ok = self.g.upgrade(i, n)       # le rebond vient de l'événement « upgrade »
+        if not ok:
+            self.set_flash(i, RED)
+            self.shake(i)
         self.refresh_ui()
 
     def do_evolve(self, i):
@@ -1487,21 +2001,25 @@ class App:
                        5000, VIOLET, urgent=True)
         else:
             self.set_flash(i, RED)
+            self.shake(i)
         self.refresh_ui()
         return "break"
 
     def do_swap(self, i, j):
         self.g.swap(i, j)
-        self.set_flash(j, GREEN)
+        self.pop(i, "bump")
+        self.pop(j, "bump")
         self.refresh_ui()
 
     def do_sell(self, i):
         self.g.sell(i)
+        self.pop(i, "bump")
         self.refresh_ui()
 
     def on_buy_slot(self, e):
         if self.g.buy_slot():
             self.after_change(rebuild=True)
+            self.pop(len(self.slot_canvases) - 1, "in")
             self.save()
 
     def toggle_panel(self):
@@ -1517,6 +2035,7 @@ class App:
             self.tip_hide()
             self.panel = RebirthPanel(self, tab)
             set_topmost(self.panel.win)
+            self.fade_in(self.panel.win, dy=18, duration=0.26)
         self.refresh_ui()
 
     # ----- guide des voisins -----
@@ -1624,16 +2143,24 @@ class App:
                 tk.Label(eff, text=text, font=f(12), fg=color, bg=BG).pack(side="left")
         self.place_popup(t, self.slots_frame)
         set_topmost(t)
+        self.fade_in(t, dy=18, duration=0.26)
 
     def close_guide(self):
         if self.guide:
-            self.guide.destroy()
-            self.guide = None
+            win, self.guide = self.guide, None
+            if self.hidden:
+                win.destroy()
+            else:
+                self.fade_out(win, dy=14, duration=0.18)
 
     def close_panel(self):
         if self.panel:
-            self.panel.win.destroy()
+            win = self.panel.win
             self.panel = None
+            if self.hidden:
+                win.destroy()
+            else:
+                self.fade_out(win, dy=14, duration=0.18)
             self.refresh_ui()
 
     def do_rebirth(self, biome="plains"):
@@ -1642,7 +2169,8 @@ class App:
             self.g.auto["biome"] = biome     # le Comptable reprendra ce choix
             self.flash.clear()
             self.after_change(rebuild=True)
-            self.save()
+            self.cascade_in()
+            self.backup("renaissance")
             b = self.g.biome_data()
             chests = Game.chests_for_rebirth(gain)
             self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐  +{chests} 🎁"
@@ -1655,7 +2183,8 @@ class App:
         if gain:
             self.flash.clear()
             self.after_change(rebuild=True)
-            self.save()
+            self.cascade_in()
+            self.backup("transcendance")
             new = [b for b in BUILDINGS if g.building_unlocked(b["id"]) and b["id"] not in unlocked_before]
             extra = "".join(f"   ·   {b['icon']} {b['name']} débloqué" for b in new)
             self.toast(f"🌌  Transcendance n°{g.transcendences} !  +{fmt(gain)} ◆  +{CHESTS_PER_TRANSCEND} 🎁"
@@ -1731,7 +2260,6 @@ class App:
         self.root.after(100, self.tick)
 
     def refresh_loop(self):
-        self.pulse = not self.pulse
         if not self.hidden:
             self.refresh_ui()
         self.root.after(400, self.refresh_loop)
@@ -1760,14 +2288,19 @@ class App:
 
     def autosave_loop(self):
         self.save()
+        if time.time() - self._last_backup > 3600:     # une copie de secours par heure de jeu
+            self.backup("auto")
         self.root.after(10000, self.autosave_loop)
 
     # ----- sauvegarde -----
+    def save_data(self):
+        data = self.g.to_dict()
+        data.update(pos=self.saved_pos, last_seen=time.time(), settings=self.settings)
+        return data
+
     def save(self):
         try:
-            data = self.g.to_dict()
-            data.update(pos=self.saved_pos, last_seen=time.time())
-            savefile.write_save(data)
+            savefile.write_save(self.save_data())
         except Exception:
             self.on_error(*sys.exc_info())
 
@@ -1777,6 +2310,7 @@ class App:
             return None
         self.g.from_dict(data)
         self.saved_pos = data.get("pos")
+        self.settings.update({k: v for k, v in (data.get("settings") or {}).items() if k in ("anim",)})
         return data.get("last_seen")
 
     def on_error(self, *args):

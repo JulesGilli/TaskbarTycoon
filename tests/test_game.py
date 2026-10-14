@@ -1160,6 +1160,30 @@ class SaveTests(TempSaveDir):
         self.assertEqual((h.cards, h.equipped, h.chests, h.fragments, h.pity),
                          ({"bridge": 1}, ["bridge"], 4, 33, 7))
 
+    def test_backups_are_rotated(self):
+        self.assertIsNone(savefile.backup_save())      # rien à copier
+        savefile.write_save(Game().to_dict())
+        for _ in range(savefile.BACKUPS_KEPT + 3):
+            savefile.backup_save("test")
+        files = os.listdir(savefile.backups_dir())
+        self.assertEqual(len(files), savefile.BACKUPS_KEPT)
+
+    def test_export_import_roundtrip(self):
+        g = layout_game()
+        g.challenges_done = {"zen": 1.0}
+        text = savefile.export_text(g.to_dict())
+        self.assertTrue(text.startswith("TT1:"))
+        self.assertLess(len(text), 2000)
+        h = Game()
+        h.from_dict(savefile.import_text("  " + text + "\n"))
+        self.assertAlmostEqual(h.income(), g.income())
+        self.assertEqual(h.challenges_done, {"zen": 1.0})
+
+    def test_import_rejects_garbage(self):
+        for bad in ("", "bonjour", "TT1:pas-du-base64", "TT1:" + "QUJD"):
+            with self.assertRaises(ValueError):
+                savefile.import_text(bad)
+
     def test_roundtrip(self):
         g = layout_game()
         g.advance(5)
