@@ -9,8 +9,8 @@ from tkinter import messagebox
 from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
-from .content import (BMAP, BUILDINGS, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT,
-                      TRANSCEND_MIN)
+from .content import (AURAS, BMAP, BUILDINGS, COPY_RULES, PAIR_RULES, PERKS, PMAP, RELIC_BONUS,
+                      RELICS, RMAP, SAME_TYPE, SAME_TYPE_BONUS, STAR_UNIT, TRANSCEND_MIN)
 from .game import Game
 from .util import fmt, fmt_mult, fmt_time
 
@@ -30,6 +30,8 @@ RED = "#e05555"
 STAR = "#ffd84a"
 ACCENT = "#3d6df2"
 VIOLET = "#b48cff"
+AMBER = "#e8a33a"
+INFO = "#7fb2ff"
 UI = "Segoe UI"
 UIB = "Segoe UI Semibold"
 EMOJI = "Segoe UI Emoji"
@@ -277,6 +279,7 @@ class App:
         self.tip_src = None
         self.tip_widget = None
         self.panel = None
+        self.guide = None
         self.toast_win = None
         self.pulse = False
         self.drag = None
@@ -449,13 +452,12 @@ class App:
         b = BMAP[s["b"]]
         col = b["color"]
         cy = (y1 + y2) / 2
-        # liens de synergie
-        link = shade(col, 1.45)
+        # liens de voisinage : vert = bonus, rouge = malus, orange = l'un gagne et l'autre perd
         lh = max(2, round(S * 0.07))
-        if i > 0 and g.slots[i - 1] and g.slots[i - 1]["b"] == s["b"]:
-            c.create_rectangle(0, cy - lh, x1 + r, cy + lh, fill=link, outline="")
-        if i + 1 < len(g.slots) and g.slots[i + 1] and g.slots[i + 1]["b"] == s["b"]:
-            c.create_rectangle(x2 - r, cy - lh, S + gap, cy + lh, fill=link, outline="")
+        for j, xa, xb in ((i - 1, 0, x1 + r), (i + 1, x2 - r, S + gap)):
+            link = self.link_color(i, j)
+            if link:
+                c.create_rectangle(xa, cy - lh, xb, cy + lh, fill=link, outline="")
         fill = shade(col, 1.25) if (hover or flash_col == GREEN) else col
         rrect(c, x1, y1, x2, y2, r, fill=fill,
               outline=flash_col if flash_col == RED else shade(col, 1.5), width=2 if flash_col == RED else 1)
@@ -465,9 +467,34 @@ class App:
         lf = (UIB, -round(S * 0.27))
         c.create_text(x2 - 2, y2 + 0, anchor="se", text=lvl, fill="#000000", font=lf)
         c.create_text(x2 - 3, y2 - 1, anchor="se", text=lvl, fill="white", font=lf)
+        if g.adjacency_mult(i) < 1:   # ce bâtiment est gêné par ses voisins
+            mf = (UIB, -round(S * 0.24))
+            c.create_text(x1 + 3, y2 + 0, anchor="sw", text="▼", fill="#000000", font=mf)
+            c.create_text(x1 + 2, y2 - 1, anchor="sw", text="▼", fill="#ff6b6b", font=mf)
         if g.money >= g.upgrade_cost(s):
             dr = max(3, round(S * 0.09))
             c.create_oval(x2 - 2 * dr - 1, y1 + 1, x2 - 1, y1 + 2 * dr + 1, fill=GREEN, outline=BG)
+
+    def link_color(self, i, j):
+        g = self.g
+        if not (0 <= j < len(g.slots)):
+            return None
+        link = g.link(i, j)
+        if not link:
+            return None
+        a, b = link
+        # le Portail profite toujours de ses voisins (il copie leurs revenus)
+        if g.slots[i]["b"] in COPY_RULES and g.slots[j]["b"] not in COPY_RULES:
+            a += COPY_RULES[g.slots[i]["b"]][0]
+        if g.slots[j]["b"] in COPY_RULES and g.slots[i]["b"] not in COPY_RULES:
+            b += COPY_RULES[g.slots[j]["b"]][0]
+        if a == 0 and b == 0:
+            return None
+        if a >= 0 and b >= 0:
+            return GREEN
+        if a <= 0 and b <= 0:
+            return RED
+        return AMBER
 
     def draw_plus(self):
         c, g = self.plus_c, self.g
@@ -571,8 +598,9 @@ class App:
         s = g.slots[i]
         if s is None:
             return ("Case libre — clic pour construire\n"
-                    "Astuce : deux bâtiments identiques côte à côte\n"
-                    "gagnent +25 % chacun.")
+                    "Les voisins directs se renforcent ou se gênent :\n"
+                    "le menu de construction montre l'effet ici.\n"
+                    "Clic droit sur la poignée ⋮ → Guide des voisins")
         b = BMAP[s["b"]]
         adj = g.adjacency(i)
         nm = g.next_milestone(s["lvl"])
@@ -583,6 +611,14 @@ class App:
             for label, p in adj:
                 total[label] = total.get(label, 0) + p
             lines.append("Voisinage : " + ", ".join(f"{p * 100:+.0f} % {label}" for label, p in total.items()))
+        if s["b"] in COPY_RULES:
+            part, name = COPY_RULES[s["b"]]
+            extra = g.copied_income(i) * g.aura_mult() * g.mult()
+            lines.append(f"{name} : copie {part * 100:g} % de ses voisins (+{fmt(extra)}/s)")
+        if g.aura_mult() > 1:
+            lines.append(f"Recherche (toute la barre) : +{(g.aura_mult() - 1) * 100:.0f} %")
+        if s["b"] in AURAS:
+            lines.append(f"Donne +{AURAS[s['b']][0] * 100:g} % à toute la barre")
         if nm:
             lines.append(f"Revenu x2 au niveau {nm}")
         lines += ["", f"Clic : améliorer — {fmt(g.upgrade_cost(s))}",
@@ -664,9 +700,20 @@ class App:
                 shown_locked = True
                 m.add_command(label=f"🔒  ???", accelerator=fmt(cost), state="disabled")
                 continue
-            m.add_command(label=f"{b['icon']}  {b['name']}    +{fmt(b['inc'] * g.mult())}/s",
+            pv = g.placement_preview(i, b["id"])
+            tags = ""
+            if abs(pv["own_pct"]) > 1e-9:
+                tags += f"    {'▲' if pv['own_pct'] > 0 else '▼'} {pv['own_pct'] * 100:+.0f} % ici"
+            if pv["neighbors_delta"] < -1e-9:
+                tags += "    ⚠ gêne les autres"
+            elif pv["neighbors_delta"] > 1e-9:
+                tags += "    ✚ aide les autres"
+            sign = "+" if pv["delta"] >= 0 else "−"
+            m.add_command(label=f"{b['icon']}  {b['name']}    {sign}{fmt(abs(pv['delta']))}/s{tags}",
                           accelerator=fmt(cost), state="normal" if ok else "disabled",
                           command=lambda bid=b["id"]: self.do_build(i, bid))
+        m.add_separator()
+        m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
         self.popup(m, e)
 
     def building_menu(self, e, i):
@@ -688,6 +735,7 @@ class App:
                       command=lambda: self.do_swap(i, i - 1))
         m.add_command(label="▶  Déplacer à droite", state="normal" if i + 1 < len(g.slots) else "disabled",
                       command=lambda: self.do_swap(i, i + 1))
+        m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
         m.add_separator()
         m.add_command(label="💸  Vendre", accelerator=f"+{fmt(g.sell_value(i))}",
                       command=lambda: self.do_sell(i))
@@ -695,6 +743,8 @@ class App:
 
     def grip_menu(self, e):
         m = self.new_menu()
+        m.add_command(label="📖  Guide des voisins", command=self.show_guide)
+        m.add_separator()
         m.add_command(label="Replacer sur la barre des tâches", command=self.reset_position)
         self.startup_var = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
         m.add_checkbutton(label="Lancer au démarrage de Windows", variable=self.startup_var,
@@ -772,6 +822,80 @@ class App:
             self.panel = RebirthPanel(self)
             set_topmost(self.panel.win)
         self.refresh_ui()
+
+    # ----- guide des voisins -----
+    def guide_effects(self, bid):
+        """Effets reçus par bid (et ce qu'il fait à toute la barre) : liste de (texte, couleur)."""
+        g = self.g
+        b = BMAP[bid]
+        out = []
+        pct, _ = SAME_TYPE.get(bid, (SAME_TYPE_BONUS, ""))
+        out.append((pct, f"{pct * 100:+.0f} % {b['icon']} {b['name']}"))
+        for (a, nb), (pct, _) in PAIR_RULES.items():
+            if a == bid and nb == "*":
+                out.append((pct, f"{pct * 100:+.0f} % par voisin différent"))
+            elif a == bid and g.building_unlocked(nb):
+                out.append((pct, f"{pct * 100:+.0f} % {BMAP[nb]['icon']} {BMAP[nb]['name']}"))
+            elif a == "*" and nb == bid:
+                out.append((pct, f"{pct * 100:+.0f} % à chacun de ses voisins"))
+        rows = [(t, GREEN if p > 0 else RED) for p, t in out]
+        if bid in AURAS:
+            rows.append((f"+{AURAS[bid][0] * 100:g} % à toute la barre", INFO))
+        if bid in COPY_RULES:
+            rows.append((f"copie {COPY_RULES[bid][0] * 100:g} % de ses voisins", INFO))
+        return rows
+
+    def show_guide(self):
+        if self.guide:
+            self.close_guide()
+            return
+        self.tip_hide()
+        s = self.scale
+        f = lambda px, bold=False: (UIB if bold else UI, -round(px * s))
+        t = self.guide = tk.Toplevel(self.root)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        t.configure(bg=BORDER)
+        body = tk.Frame(t, bg=BG, padx=round(16 * s), pady=round(12 * s))
+        body.pack(padx=1, pady=1)
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="📖 Guide des voisins", font=f(17, True), fg=FG, bg=BG).pack(side="left")
+        close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.close_guide())
+        tk.Label(body, text="Ce que chaque bâtiment reçoit de ses voisins directs (gauche et droite).\n"
+                            "Les effets s'additionnent.  Sur la barre : trait vert = bonus, rouge = malus,\n"
+                            "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné.",
+                 font=f(11), fg=MUTED, bg=BG, justify="left").pack(anchor="w", pady=(round(4 * s), round(8 * s)))
+        grid = tk.Frame(body, bg=BG)
+        grid.pack(fill="x")
+        for r, b in enumerate(BUILDINGS):
+            pady = round(2 * s)
+            if not self.g.building_unlocked(b["id"]):
+                tk.Label(grid, text="🔒", font=(EMOJI, -round(16 * s)), fg=MUTED, bg=BG) \
+                    .grid(row=r, column=0, padx=(0, round(8 * s)), pady=pady)
+                tk.Label(grid, text="???", font=f(13, True), fg=MUTED, bg=BG).grid(row=r, column=1, sticky="w")
+                tk.Label(grid, text=f"Transcendance n°{b['transcend']}", font=f(12), fg=MUTED, bg=BG) \
+                    .grid(row=r, column=2, sticky="w")
+                continue
+            tk.Label(grid, text=b["icon"], font=(EMOJI, -round(16 * s)), fg="white", bg=b["color"],
+                     width=2).grid(row=r, column=0, padx=(0, round(8 * s)), pady=pady)
+            tk.Label(grid, text=b["name"], font=f(13, True), fg=FG, bg=BG) \
+                .grid(row=r, column=1, sticky="w", padx=(0, round(12 * s)))
+            eff = tk.Frame(grid, bg=BG)
+            eff.grid(row=r, column=2, sticky="w")
+            for k, (text, color) in enumerate(self.guide_effects(b["id"])):
+                if k:
+                    tk.Label(eff, text="·", font=f(12), fg=MUTED, bg=BG).pack(side="left", padx=round(4 * s))
+                tk.Label(eff, text=text, font=f(12), fg=color, bg=BG).pack(side="left")
+        self.place_popup(t, self.slots_frame)
+        set_topmost(t)
+
+    def close_guide(self):
+        if self.guide:
+            self.guide.destroy()
+            self.guide = None
 
     def close_panel(self):
         if self.panel:
@@ -883,6 +1007,7 @@ class App:
             self.hidden = True
             self.tip_hide()
             self.close_panel()
+            self.close_guide()
             self.root.withdraw()
         elif not fs and self.hidden:
             self.hidden = False
@@ -891,6 +1016,8 @@ class App:
             set_topmost(self.root)
             if self.panel:
                 set_topmost(self.panel.win)
+            if self.guide:
+                set_topmost(self.guide)
         self.root.after(700, self.watch_loop)
 
     def autosave_loop(self):

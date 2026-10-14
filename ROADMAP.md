@@ -69,24 +69,35 @@ Nouveau bâtiment abordable, renaissance qui double le gain précédent, case ac
 L'idée qui plaît : **où** on pose un bâtiment doit compter autant que **quoi** on pose.
 Aujourd'hui la meilleure stratégie est « 16 fois le même bâtiment » ; il faut la casser.
 
-### 2.1 Bonus et malus de voisinage (`PAIR_RULES`)
+### ✅ 2.1 Bonus et malus de voisinage (fait)
 
-| Bâtiment | Voisin | Effet | Idée |
+Règles dans `content.py` (`SAME_TYPE`, `PAIR_RULES`, `AURAS`, `COPY_RULES`). Effet reçu par le bâtiment de gauche :
+
+| Bâtiment | Voisin | Effet | Nom |
 |---|---|---|---|
-| Ferme | Scierie | **+40 %** | Village |
+| Tous | même type | **+25 %** (sauf exceptions) | Synergie |
+| Ferme ↔ Scierie | l'un l'autre | **+40 %** aux deux | Village |
 | Ferme | Usine | **−30 %** | Pollution |
-| Mine | Usine | Usine **+75 %** | Industrie |
-| Banque | Banque | **−20 %** | Concurrence (casse la monoculture) |
-| Laboratoire | Mine | **−25 %** | Vibrations |
-| Laboratoire | n'importe | **+5 % à toute la barre** | Recherche |
-| Spatioport | Usine | **+50 %** | Chaîne logistique |
-| Portail | n'importe | copie 20 % des revenus des voisins | Instable |
-| Forge stellaire | Forge stellaire | **−15 %** au lieu de +25 % | Surchauffe |
+| Mine | Scierie | **+30 %** | Étais |
+| Usine | Mine | **+75 %** | Industrie |
+| Banque | Usine / Banque | **+50 %** / **−20 %** | Investissement / Concurrence |
+| Laboratoire | Banque / Mine | **+40 %** / **−25 %** | Mécénat / Vibrations |
+| Laboratoire | — | **+5 % à toute la barre** par labo | Recherche |
+| Spatioport | Usine / Labo | **+50 %** / **+40 %** | Logistique / Recherche spatiale |
+| Portail | voisins | copie **20 %** de leurs revenus | Écho |
+| Forge stellaire | Spatioport / Portail / Forge | **+100 %** / **+40 %** / **−15 %** | Ravitaillement / Flux / Surchauffe |
+| Trou noir | Forge / tous ses voisins | **+80 %** / leur inflige **−40 %** | Accrétion / Gravité |
+| Nébuleuse | Forge / Nébuleuse | **+50 %** / **+50 %** | Pouponnière / Amas |
+| Multivers | autre type / Multivers | **+30 %** / **−50 %** | Convergence / Paradoxe |
 
-- Les malus s'affichent en **rouge** dans l'infobulle et par un trait rouge entre les cases
-  (le trait de couleur actuel montre déjà les synergies).
-- Un aperçu en survolant le menu « Construire » : « ici : +40 % / −30 % ».
-- Les règles « toute la barre » demandent d'étendre `adjacency()` à une portée globale.
+- Barre : trait **vert** (bonus), **rouge** (malus), **orange** (l'un gagne, l'autre perd), **▼** sur un bâtiment gêné.
+- Infobulle : détail du voisinage, de la Recherche et de l'Écho.
+- Menu Construire : gain réel en /s à cet endroit, « ▲ +40 % ici », « ⚠ gêne les autres ».
+- 📖 Guide des voisins (poignée ⋮, menu Construire, clic droit sur un bâtiment).
+- Fin de partie : 11 Forges collées = −49 % ; alterner Forge/Spatioport = +12 % par rapport à avant.
+
+Idées pour la suite : portée 2 (relique « Pont »), règles modifiées par les biomes et les évolutions,
+aperçu en direct de l'effet d'un déplacement.
 
 ### 2.2 Évolutions de bâtiments
 Au niveau 50, un bâtiment peut **évoluer** (Ferme → Ranch → Agro-empire) : nouvelle icône,
@@ -142,7 +153,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 ## Ordre recommandé
 1. ~~Phase 0~~ ✅
 2. ~~Phase 0.5 : Transcendance~~ ✅
-3. **Phase 2.1** (bonus/malus de voisinage) + Phase 1.1 (succès)
+3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · **Phase 1.1 (succès)**
 4. Pièce dorée + Coffres de plans (la pièce sert de source de coffres)
 5. Évolutions, biomes, automatisation
 6. Défis, confort

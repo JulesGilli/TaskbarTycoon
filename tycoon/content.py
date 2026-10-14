@@ -57,9 +57,41 @@ STAR_UNIT = 1e5           # étoiles = floor(sqrt(gains de la partie / STAR_UNIT
 OFFLINE_CAP = 8 * 3600
 
 # --- Voisinage --------------------------------------------------------------
-# Bonus pour chaque voisin direct du même type.
+# Chaque bâtiment a un partenaire (bonus) et souvent un rival (malus) : poser 16 fois
+# le même bâtiment ne doit pas être la meilleure stratégie.
+
+# Voisin direct du même type : +25 % par défaut, sauf exceptions (bonus, nom).
 SAME_TYPE_BONUS = 0.25
-# Effets entre types différents : (bâtiment qui reçoit, voisin) -> bonus.
-# Une valeur négative est un malus. Vide pour l'instant : la phase 2 le remplira,
-# par ex. ("farm", "factory"): -0.30  # la pollution de l'usine gêne la ferme
-PAIR_RULES = {}
+SAME_TYPE = {
+    "bank":   (-0.20, "Concurrence"),
+    "star":   (-0.15, "Surchauffe"),
+    "nebula": (0.50, "Amas"),
+    "multi":  (-0.50, "Paradoxe"),
+}
+
+# Types différents : (bâtiment qui reçoit, voisin) -> (bonus, nom). Un bonus négatif est un malus.
+# "*" = n'importe quel autre type. Les règles qui correspondent s'additionnent.
+PAIR_RULES = {
+    ("farm", "saw"):      (0.40, "Village"),
+    ("saw", "farm"):      (0.40, "Village"),
+    ("farm", "factory"):  (-0.30, "Pollution"),
+    ("mine", "saw"):      (0.30, "Étais"),
+    ("factory", "mine"):  (0.75, "Industrie"),
+    ("bank", "factory"):  (0.50, "Investissement"),
+    ("lab", "bank"):      (0.40, "Mécénat"),
+    ("lab", "mine"):      (-0.25, "Vibrations"),
+    ("port", "factory"):  (0.50, "Logistique"),
+    ("port", "lab"):      (0.40, "Recherche spatiale"),
+    ("star", "port"):     (1.00, "Ravitaillement"),   # alterner Forge/Spatioport bat la monoculture
+    ("star", "portal"):   (0.40, "Flux"),
+    ("hole", "star"):     (0.80, "Accrétion"),
+    ("*", "hole"):        (-0.40, "Gravité"),
+    ("nebula", "star"):   (0.50, "Pouponnière"),
+    ("multi", "*"):       (0.30, "Convergence"),
+}
+
+# Bonus à toute la barre, par exemplaire posé : bâtiment -> (bonus, nom).
+AURAS = {"lab": (0.05, "Recherche")}
+
+# Copie une part des revenus de base des voisins (hors autres copieurs) : bâtiment -> (part, nom).
+COPY_RULES = {"portal": (0.20, "Écho")}

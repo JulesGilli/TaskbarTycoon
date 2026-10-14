@@ -45,10 +45,15 @@ class TempSaveDir(unittest.TestCase):
 
 
 class EconomyTests(unittest.TestCase):
-    def test_income_matches_v1_formula(self):
-        # Valeurs relevées sur le code d'origine avant la réorganisation en modules.
+    def test_income_formula(self):
+        # Ferme 12 : 0.5 x 12 x 2 (palier 10) x 1.25 (Ferme)              = 15
+        # Ferme 8  : 0.5 x 8 x (1 + 0.25 Ferme + 0.40 Village)            = 6.6
+        # Scierie 5 : 4 x 5 x 1.40 (Village)                               = 28
+        # Mine 30  : 30 x 30 x 4 (paliers 10 et 25), sans voisin          = 3600
+        # Multiplicateur : (1 + 0.1 x 5 étoiles) x (1 + 0.25 x 2 Productivité) = 2.25
         g = layout_game()
-        self.assertAlmostEqual(g.income(), 8190.0, places=6)
+        self.assertAlmostEqual(g.income(), 3649.6 * 2.25, places=6)
+        # Les coûts sont ceux de la toute première version.
         costs = [g.upgrade_cost(s) for s in g.slots if s]
         for got, want in zip(costs, [53.496602689535976, 25.798901759999993,
                                      179.15903999999995, 213638.6824197926]):
@@ -56,9 +61,9 @@ class EconomyTests(unittest.TestCase):
 
     def test_same_type_neighbours_give_synergy(self):
         g = layout_game()
-        self.assertEqual(g.adjacency(0), [("synergie", 0.25)])
-        self.assertEqual(g.adjacency(2), [])
-        self.assertAlmostEqual(g.adjacency_mult(1), 1.25)
+        self.assertEqual(g.adjacency(0), [("Synergie", 0.25)])
+        self.assertEqual(g.adjacency(4), [])
+        self.assertAlmostEqual(g.adjacency_mult(1), 1.65)
 
     def test_rebirth_keeps_stars_and_resets_run(self):
         g = Game()
@@ -126,6 +131,76 @@ class EventAndStatsTests(unittest.TestCase):
         g.click()
         self.assertEqual(len(seen), 1)
         self.assertEqual(g.stats["clicks"], 1)
+
+
+def row(*bids):
+    g = Game()
+    g.slots = [{"b": b, "lvl": 1, "spent": 0} if b else None for b in bids]
+    return g
+
+
+class NeighbourTests(unittest.TestCase):
+    def test_village_works_both_ways(self):
+        g = row("farm", "saw")
+        self.assertEqual(g.adjacency(0), [("Village", 0.40)])
+        self.assertEqual(g.adjacency(1), [("Village", 0.40)])
+        self.assertEqual(g.link(0, 1), (0.40, 0.40))
+
+    def test_pollution_is_one_way(self):
+        g = row("farm", "factory")
+        self.assertEqual(g.adjacency(0), [("Pollution", -0.30)])
+        self.assertEqual(g.adjacency(1), [])
+        self.assertEqual(g.link(0, 1), (-0.30, 0))
+
+    def test_effects_stack(self):
+        g = row("saw", "farm", "factory")
+        self.assertAlmostEqual(g.adjacency_mult(1), 1.10)
+
+    def test_same_type_exceptions(self):
+        self.assertEqual(row("bank", "bank").adjacency(0), [("Concurrence", -0.20)])
+        self.assertEqual(row("star", "star").adjacency(0), [("Surchauffe", -0.15)])
+        self.assertEqual(row("nebula", "nebula").adjacency(0), [("Amas", 0.50)])
+
+    def test_wildcards(self):
+        g = row("farm", "hole", "star")
+        self.assertEqual(g.adjacency(0), [("Gravité", -0.40)])
+        self.assertEqual(g.adjacency(1), [("Accrétion", 0.80)])
+        self.assertEqual(g.adjacency(2), [("Gravité", -0.40)])
+        g = row("multi", "farm")
+        self.assertEqual(g.adjacency(0), [("Convergence", 0.30)])
+        self.assertEqual(g.adjacency(1), [])
+
+    def test_multiplier_never_negative(self):
+        g = row("multi", "multi", "multi")
+        self.assertEqual(g.adjacency_mult(1), 0.0)
+        self.assertEqual(g.slot_income(1), 0.0)
+
+    def test_lab_aura_boosts_whole_bar(self):
+        alone = row("farm", None, None).income()
+        g = row("farm", None, "lab")
+        self.assertAlmostEqual(g.aura_mult(), 1.05)
+        self.assertAlmostEqual(g.slot_income(0), alone * 1.05)
+        g = row("farm", None, "lab", None, "lab")
+        self.assertAlmostEqual(g.slot_income(0), alone * 1.10)
+
+    def test_portal_copies_neighbours(self):
+        g = row("farm", "portal", "saw")
+        expected = 0.20 * (g._base_income(0) + g._base_income(2))
+        self.assertAlmostEqual(g.copied_income(1), expected)
+        self.assertAlmostEqual(g.slot_income(1), g._base_income(1) + expected)
+        g = row("portal", "portal")          # deux portails ne se copient pas
+        self.assertEqual(g.copied_income(0), 0)
+
+    def test_preview_does_not_change_the_game(self):
+        g = row("saw", None, "factory")
+        g.money = 123
+        before = g.income()
+        pv = g.placement_preview(1, "farm")
+        self.assertIsNone(g.slots[1])
+        self.assertEqual(g.income(), before)
+        self.assertAlmostEqual(pv["own_pct"], 0.40 - 0.30)
+        self.assertGreater(pv["neighbors_delta"], 0)      # la Scierie gagne le Village
+        self.assertAlmostEqual(pv["delta"], g.income_if(1, {"b": "farm", "lvl": 1, "spent": 0}) - before)
 
 
 class TranscendTests(unittest.TestCase):

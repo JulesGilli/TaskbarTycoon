@@ -2,9 +2,9 @@
 import math
 from collections import defaultdict
 
-from .content import (BASE_SLOTS, BMAP, MAX_SLOTS, MILESTONES, OFFLINE_CAP, PAIR_RULES, PMAP,
-                      RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE_BONUS, STAR_BONUS, STAR_UNIT,
-                      TRANSCEND_MIN)
+from .content import (AURAS, BASE_SLOTS, BMAP, COPY_RULES, MAX_SLOTS, MILESTONES, OFFLINE_CAP,
+                      PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE, SAME_TYPE_BONUS,
+                      STAR_BONUS, STAR_UNIT, TRANSCEND_MIN)
 
 STAT_DEFAULTS = dict(
     play_time=0.0,          # secondes passées avec le jeu ouvert
@@ -122,29 +122,45 @@ class Game:
         lvl = s["lvl"] if lvl is None else lvl
         return BMAP[s["b"]]["cost"] * 0.6 * 1.2 ** lvl * self.discount()
 
-    def synergy(self, i):
-        """Nombre de voisins directs du même type."""
-        s = self.slots[i]
-        return sum(1 for j in (i - 1, i + 1)
-                   if 0 <= j < len(self.slots) and self.slots[j] and self.slots[j]["b"] == s["b"])
+    # ----- voisinage -----
+    @staticmethod
+    def neighbor_effects(bid, nb):
+        """Effets qu'un voisin de type nb a sur un bâtiment de type bid : liste de (nom, bonus)."""
+        if bid == nb:
+            pct, name = SAME_TYPE.get(bid, (SAME_TYPE_BONUS, "Synergie"))
+            return [(name, pct)]
+        out = []
+        for key in ((bid, nb), (bid, "*"), ("*", nb)):
+            rule = PAIR_RULES.get(key)
+            if rule:
+                out.append((rule[1], rule[0]))
+        return out
+
+    def _neighbors(self, i):
+        return [j for j in (i - 1, i + 1) if 0 <= j < len(self.slots) and self.slots[j]]
 
     def adjacency(self, i):
-        """Effets de voisinage sur la case i : liste de (libellé, bonus), bonus négatif = malus."""
-        s = self.slots[i]
+        """Effets de voisinage sur la case i : liste de (nom, bonus), bonus négatif = malus."""
+        bid = self.slots[i]["b"]
         out = []
-        for j in (i - 1, i + 1):
-            if not (0 <= j < len(self.slots)) or not self.slots[j]:
-                continue
-            nb = self.slots[j]["b"]
-            if nb == s["b"]:
-                out.append(("synergie", SAME_TYPE_BONUS))
-            pct = PAIR_RULES.get((s["b"], nb))
-            if pct:
-                out.append((BMAP[nb]["name"], pct))
+        for j in self._neighbors(i):
+            out += self.neighbor_effects(bid, self.slots[j]["b"])
         return out
 
     def adjacency_mult(self, i):
         return max(0.0, 1 + sum(p for _, p in self.adjacency(i)))
+
+    def link(self, i, j):
+        """(effet de j sur i, effet de i sur j) pour deux cases voisines occupées, sinon None."""
+        a, b = self.slots[i], self.slots[j]
+        if not a or not b:
+            return None
+        return (sum(p for _, p in self.neighbor_effects(a["b"], b["b"])),
+                sum(p for _, p in self.neighbor_effects(b["b"], a["b"])))
+
+    def aura_mult(self):
+        """Bonus appliqué à toute la barre (Laboratoires...)."""
+        return 1 + sum(AURAS[s["b"]][0] for s in self.slots if s and s["b"] in AURAS)
 
     @staticmethod
     def milestone_mult(lvl):
@@ -154,15 +170,49 @@ class Game:
     def next_milestone(lvl):
         return next((m for m in MILESTONES if m > lvl), None)
 
-    def slot_income(self, i):
+    def _base_income(self, i):
+        """Revenu d'une case avec son voisinage, avant aura, copie et multiplicateurs globaux."""
         s = self.slots[i]
-        if not s:
+        return BMAP[s["b"]]["inc"] * s["lvl"] * self.milestone_mult(s["lvl"]) * self.adjacency_mult(i)
+
+    def copied_income(self, i):
+        """Part de revenu copiée sur les voisins (Portail), avant multiplicateurs globaux."""
+        rule = COPY_RULES.get(self.slots[i]["b"])
+        if not rule:
             return 0.0
-        return (BMAP[s["b"]]["inc"] * s["lvl"] * self.milestone_mult(s["lvl"])
-                * self.adjacency_mult(i) * self.mult())
+        return rule[0] * sum(self._base_income(j) for j in self._neighbors(i)
+                             if self.slots[j]["b"] not in COPY_RULES)
+
+    def slot_income(self, i):
+        if not self.slots[i]:
+            return 0.0
+        return (self._base_income(i) + self.copied_income(i)) * self.aura_mult() * self.mult()
 
     def income(self):
         return sum(self.slot_income(i) for i in range(len(self.slots)))
+
+    def income_if(self, i, slot):
+        """Revenu total si la case i contenait `slot` (None = vide). Ne modifie rien."""
+        old = self.slots[i]
+        self.slots[i] = slot
+        try:
+            return self.income()
+        finally:
+            self.slots[i] = old
+
+    def placement_preview(self, i, bid):
+        """Ce que rapporterait un nouveau bâtiment bid posé sur la case vide i."""
+        before = self.income()
+        slot = {"b": bid, "lvl": 1, "spent": 0.0}
+        old = self.slots[i]
+        self.slots[i] = slot
+        try:
+            after = self.income()
+            own = self.slot_income(i)
+            own_pct = self.adjacency_mult(i) - 1
+        finally:
+            self.slots[i] = old
+        return dict(delta=after - before, own_pct=own_pct, neighbors_delta=after - before - own)
 
     def click_value(self):
         return 1 + self.income() * (0.25 + 1.0 * self.perk("click"))

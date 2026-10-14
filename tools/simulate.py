@@ -6,6 +6,9 @@ le temps nécessaire pour chaque étape. Ne touche pas à la vraie sauvegarde.
 
     python tools/simulate.py              # 3 parties
     python tools/simulate.py --runs 5
+
+Limite connue : le bot compare seulement revenu/coût immédiat, il finit souvent avec une seule
+sorte de bâtiment et n'exploite pas le voisinage. Il mesure le rythme du début, pas le puzzle.
 """
 import argparse
 import copy
