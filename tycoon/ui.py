@@ -10,8 +10,9 @@ from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
-from .content import (AURAS, BMAP, BUILDINGS, COPY_RULES, PAIR_RULES, PERKS, PMAP, RELIC_BONUS,
-                      RELICS, RMAP, SAME_TYPE, SAME_TYPE_BONUS, STAR_UNIT, TRANSCEND_MIN)
+from .content import (AURAS, BMAP, BUILDINGS, COIN_LIFETIME, COPY_RULES, FRENZY_MULT, PAIR_RULES,
+                      PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, SAME_TYPE, SAME_TYPE_BONUS, STAR_UNIT,
+                      TRANSCEND_MIN)
 from .game import Game
 from .util import fmt, fmt_mult, fmt_time
 
@@ -324,6 +325,9 @@ class App:
         self.ach_unseen = 0             # pastille ✦ sur l'onglet Succès
         self.ach_announce_at = time.time() + 1.5   # laisse passer le toast hors-ligne d'abord
         self.g.on("achievement", self.on_achievement)
+        self.g.on("coin", self.on_coin)
+        self.g.on("coin_spawn", lambda g, i: self.refresh_ui())
+        self.g.on("coin_missed", lambda g, i: self.refresh_ui())
         self.saved_pos = None
         last_seen = self.load()
 
@@ -515,6 +519,7 @@ class App:
                   outline=flash_col or ("#55556a" if hover else "#383846"), width=1)
             c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 1, text="+", fill=FG if hover else MUTED,
                           font=(UI, -round(S * 0.5)))
+            self.draw_coin(c, i, x1, y1, x2, y2)
             return
         b = BMAP[s["b"]]
         col = b["color"]
@@ -541,6 +546,22 @@ class App:
         if g.money >= g.upgrade_cost(s):
             dr = max(3, round(S * 0.09))
             c.create_oval(x2 - 2 * dr - 1, y1 + 1, x2 - 1, y1 + 2 * dr + 1, fill=GREEN, outline=BG)
+        self.draw_coin(c, i, x1, y1, x2, y2)
+
+    def draw_coin(self, c, i, x1, y1, x2, y2):
+        coin = self.g.coin
+        if not coin or coin["slot"] != i:
+            return
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        R = self.S * (0.36 if self.pulse else 0.32)
+        # anneau qui se vide : temps restant pour la ramasser
+        frac = max(0.0, min(1.0, coin["left"] / COIN_LIFETIME))
+        ring = R + max(3, self.S * 0.08)
+        c.create_arc(cx - ring, cy - ring, cx + ring, cy + ring, start=90, extent=-359.9 * frac,
+                     style="arc", outline="#fff3b0" if frac > 0.3 else RED, width=max(2, round(self.S * 0.06)))
+        c.create_oval(cx - R, cy - R, cx + R, cy + R, fill=GOLD, outline="#b8860b", width=2)
+        c.create_oval(cx - R * 0.68, cy - R * 0.68, cx + R * 0.68, cy + R * 0.68, outline="#c99a1c", width=1)
+        c.create_text(cx, cy, text="✦", fill="#7a5a00", font=(UIB, -round(R * 1.1)))
 
     def link_color(self, i, j):
         g = self.g
@@ -607,7 +628,11 @@ class App:
     def refresh_ui(self):
         g = self.g
         self.money_lbl.config(text=fmt(g.money))
-        self.rate_lbl.config(text=f"+{fmt(g.income())}/s")
+        frenzy = g.buffs.get("frenzy")
+        if frenzy:
+            self.rate_lbl.config(text=f"🔥 x{FRENZY_MULT} · {int(frenzy) + 1} s", fg="#ff9f43")
+        else:
+            self.rate_lbl.config(text=f"+{fmt(g.income())}/s", fg=MUTED)
         for i in range(len(self.slot_canvases)):
             self.draw_slot(i)
         self.draw_plus()
@@ -663,6 +688,9 @@ class App:
         g = self.g
         if i >= len(g.slots):
             return ""
+        if g.coin and g.coin["slot"] == i:
+            return (f"🪙  Pièce dorée !  Clic pour la ramasser (encore {max(0, int(g.coin['left']))} s)\n"
+                    "Frénésie, Jackpot, Coup de main… ou une Étoile filante")
         s = g.slots[i]
         if s is None:
             return ("Case libre — clic pour construire\n"
@@ -710,7 +738,10 @@ class App:
         return "\n".join(lines)
 
     # ----- toast -----
-    def toast(self, text, ms=4000, color=FG, on_click=None):
+    def toast(self, text, ms=4000, color=FG, on_click=None, urgent=False):
+        if self.toast_win and urgent:   # réponse à un clic : passe devant le toast affiché
+            self.toast_win.destroy()
+            self.toast_win = None
         if self.toast_win:      # un toast à la fois : les suivants attendent leur tour
             self.toast_queue.append((text, ms, color, on_click))
             return
@@ -740,6 +771,22 @@ class App:
         t.bind("<Button-1>", click)
         for w in t.winfo_children():
             w.bind("<Button-1>", click)
+
+    # ----- pièce dorée -----
+    def on_coin(self, g, i, effect, value):
+        self.tip_hide()
+        self.set_flash(i, GREEN)
+        if effect == "frenzy":
+            text, color = f"🔥  Frénésie !  Revenus x{FRENZY_MULT} pendant {value} s", "#ff9f43"
+        elif effect == "jackpot":
+            text, color = f"💰  Jackpot !  +{fmt(value)}", GOLD
+        elif effect == "helper":
+            b = BMAP[g.slots[i]["b"]]
+            text, color = f"🛠  Coup de main :  {b['icon']} {b['name']} +{value} niveaux", GREEN
+        else:
+            text, color = f"🌠  Étoile filante :  +{fmt(value)} ⭐", STAR
+        self.toast(text, 4000, color, urgent=True)
+        self.refresh_ui()
 
     # ----- succès -----
     def on_achievement(self, g, aid):
@@ -875,6 +922,8 @@ class App:
     def on_slot_click(self, e, i, maxi=False):
         if i >= len(self.g.slots):
             return
+        if self.g.collect_coin(i):
+            return "break"
         if self.g.slots[i] is None:
             self.build_menu(e, i)
         else:
@@ -1094,6 +1143,8 @@ class App:
             self.g.offline(dt)
         elif dt > 0:
             self.g.advance(dt)
+            if not self.hidden:
+                self.g.tick_coin(dt)
         self.root.after(100, self.tick)
 
     def refresh_loop(self):

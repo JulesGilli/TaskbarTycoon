@@ -11,7 +11,7 @@ from .util import fmt
 ACH_BONUS = 0.02
 
 CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Voisinage", "Renaissance",
-              "Transcendance", "Boutiques", "Clics", "Temps", "Secrets"]
+              "Transcendance", "Boutiques", "Clics", "Pièces", "Temps", "Secrets"]
 
 BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
 COSMIC_TYPES = [b["id"] for b in BUILDINGS if b.get("transcend")]
@@ -144,6 +144,13 @@ for v, name in [(100, "Cliqueur"), (1000, "Index d'acier"), (10000, "Tendinite")
     _add("Clics", "👆", f"clicks_{v}", name, f"Cliquer {fmt(v)} fois sur l'argent",
          lambda g, v=v: g.stats["clicks"] >= v)
 
+# Pièces dorées
+for v, name in [(1, "Chercheur d'or"), (25, "Orpailleur"), (100, "Midas")]:
+    _add("Pièces", "🪙", f"coins_{v}", name,
+         "Ramasser une pièce dorée" if v == 1 else f"Ramasser {v} pièces dorées",
+         lambda g, v=v: g.stats["coins_clicked"] >= v)
+_add("Pièces", "🔥", "frenzy", "Frénésie", "Profiter d'une Frénésie", lambda g: g.stats["frenzies"] >= 1)
+
 # Temps
 for v, name in [(3600, "Pause café"), (36000, "Fidèle"), (360000, "Locataire de la barre")]:
     _add("Temps", "⏱", f"time_{v}", name, f"Jouer {v // 3600} h (jeu ouvert)",
@@ -160,6 +167,8 @@ _add("Secrets", "🧖", "sauna", "Sauna stellaire", "Coller 5 Forges stellaires"
      lambda g: _longest_run(g, lambda b: b == "star") >= 5, secret=True)
 _add("Secrets", "🪙", "miser", "Radin", "Avoir 1M d'argent et une barre vide",
      lambda g: g.money >= 1e6 and not any(g.slots), secret=True)
+_add("Secrets", "🙈", "distracted", "Distrait", "Laisser filer 10 pièces dorées",
+     lambda g: g.stats["coins_missed"] >= 10, secret=True)
 
 AMAP = {a["id"]: a for a in ACHIEVEMENTS}
 assert len(AMAP) == len(ACHIEVEMENTS), "identifiants de succès en double"

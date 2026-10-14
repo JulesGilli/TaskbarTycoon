@@ -24,8 +24,25 @@ PERKS = [
     dict(id="deal",    icon="🏷", name="Négociation",  desc="-5 % sur les bâtiments",    base=2, growth=2, max=10),
     dict(id="click",   icon="👆", name="Clic doré",    desc="Clic = +1 s de revenus",    base=1, growth=2, max=10),
     dict(id="offline", icon="💤", name="Sommeil",      desc="+15 % de gains hors-ligne", base=1, growth=2, max=5),
+    dict(id="luck",    icon="🍀", name="Chance",       desc="Pièces dorées 10 % plus fréquentes", base=2, growth=2, max=10),
 ]
 PMAP = {p["id"]: p for p in PERKS}
+
+# --- Pièce dorée ------------------------------------------------------------
+# Apparaît de temps en temps sur une case occupée, seulement quand la barre est visible.
+COIN_INTERVAL = (180, 480)    # secondes entre deux pièces (divisé par 1 + 10 % par niveau de Chance)
+COIN_LIFETIME = 12            # secondes pour la ramasser
+FRENZY_MULT = 7               # Frénésie : revenus x7...
+FRENZY_TIME = 30              # ...pendant 30 s
+JACKPOT_TIME = 15 * 60        # Jackpot : 15 min de revenus d'un coup
+HELPER_LEVELS = 5             # Coup de main : niveaux gratuits pour le bâtiment sous la pièce
+SHOOTING_STAR = 0.10          # Étoile filante : 10 % des étoiles en attente (au moins 1)
+COIN_EFFECTS = [              # (effet, poids du tirage)
+    ("frenzy", 40),
+    ("jackpot", 35),
+    ("helper", 20),
+    ("shooting_star", 5),
+]
 
 # --- Transcendance ----------------------------------------------------------
 # Réinitialise étoiles, bonus d'étoiles et renaissances ; rapporte des reliques ◆.

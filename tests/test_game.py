@@ -1,6 +1,7 @@
 """Tests de la logique et des sauvegardes.  Lancer : python -m unittest discover tests"""
 import json
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -263,8 +264,9 @@ class AchievementTests(unittest.TestCase):
         g.from_dict(savefile.migrate(json.loads(json.dumps(V1_SAVE))))
         self.assertEqual(g.achievements, {})
         new = set(g.check_achievements())
-        self.assertTrue({"earn_1e+15", "level_50", "sauna", "stars_1k", "perk_max_all",
+        self.assertTrue({"earn_1e+15", "level_50", "sauna", "stars_1k", "perk_max_1",
                          "rebirth_1"} <= new)
+        self.assertNotIn("perk_max_all", new)      # la Chance, ajoutée plus tard, n'est pas au max
         self.assertNotIn("earn_1e+18", new)
         self.assertNotIn("transcend_1", new)
 
@@ -278,6 +280,115 @@ class AchievementTests(unittest.TestCase):
         self.assertEqual(g.achievements, {})
         self.assertIsNone(g.slots[0])
         self.assertEqual(h.stats["buildings_built"], 1)
+
+
+def coin_game(seed=1):
+    g = row("farm", None, "saw")
+    g.rng = random.Random(seed)
+    g.coin_timer = 5
+    return g
+
+
+class CoinTests(unittest.TestCase):
+    def test_coin_spawns_on_a_building_then_expires(self):
+        g = coin_game()
+        events = []
+        for ev in ("coin_spawn", "coin_missed"):
+            g.on(ev, lambda game, ev=ev, **d: events.append((ev, d["i"])))
+        g.tick_coin(4)
+        self.assertIsNone(g.coin)
+        g.tick_coin(1)
+        self.assertIn(g.coin["slot"], (0, 2))      # jamais sur la case vide
+        g.tick_coin(11.9)
+        self.assertIsNotNone(g.coin)
+        g.tick_coin(0.2)
+        self.assertIsNone(g.coin)
+        self.assertEqual([e for e, _ in events], ["coin_spawn", "coin_missed"])
+        self.assertEqual(g.stats["coins_missed"], 1)
+
+    def test_no_coin_on_empty_bar(self):
+        g = Game()
+        g.coin_timer = 0.1
+        g.tick_coin(1)
+        self.assertIsNone(g.coin)
+        self.assertEqual(g.coin_timer, 30.0)
+
+    def test_luck_shortens_the_wait(self):
+        g = Game()
+        g.rng = random.Random(3)
+        plain = g.next_coin_delay()
+        g.rng = random.Random(3)
+        g.perks["luck"] = 10
+        self.assertAlmostEqual(g.next_coin_delay(), plain / 2)
+
+    def test_collect_only_on_its_tile(self):
+        g = coin_game()
+        g.coin = {"slot": 2, "left": 5}
+        self.assertIsNone(g.collect_coin(0))
+        self.assertIsNotNone(g.collect_coin(2))
+        self.assertIsNone(g.coin)
+        self.assertEqual(g.stats["coins_clicked"], 1)
+        self.assertIn("coins_1", g.achievements)
+
+    def test_frenzy_multiplies_then_fades(self):
+        g = coin_game()
+        base = g.income() / g.achievement_mult()      # ramasser débloque des succès : on les retire
+        g.coin = {"slot": 0, "left": 5}
+        g.collect_coin(0, "frenzy")
+        self.assertAlmostEqual(g.income() / g.achievement_mult(), base * 7, places=6)
+        g.advance(29)
+        self.assertEqual(g.buff_mult(), 7)
+        g.advance(1.5)
+        self.assertEqual(g.buff_mult(), 1)
+
+    def test_frenzy_does_not_last_offline(self):
+        g = coin_game()
+        g.coin = {"slot": 0, "left": 5}
+        g.collect_coin(0, "frenzy")
+        g.offline(3600)
+        self.assertEqual(g.buffs, {})
+
+    def test_jackpot_gives_15_minutes(self):
+        g = coin_game()
+        inc = g.income()
+        g.coin = {"slot": 0, "left": 5}
+        before = g.money
+        res = g.collect_coin(0, "jackpot")
+        self.assertAlmostEqual(res["value"], inc * 900)
+        self.assertAlmostEqual(g.money - before, inc * 900)
+
+    def test_helper_gives_free_levels(self):
+        g = coin_game()
+        g.coin = {"slot": 2, "left": 5}
+        money = g.money
+        g.collect_coin(2, "helper")
+        self.assertEqual(g.slots[2]["lvl"], 6)
+        self.assertEqual(g.money, money)
+        self.assertEqual(g.stats["max_level"], 6)
+
+    def test_helper_on_emptied_tile_becomes_jackpot(self):
+        g = coin_game()
+        g.coin = {"slot": 2, "left": 5}
+        g.slots[2] = None
+        self.assertEqual(g.collect_coin(2, "helper")["effect"], "jackpot")
+
+    def test_shooting_star(self):
+        g = coin_game()
+        g.run_earned = STAR_UNIT_FOR_TESTS * 1000 ** 2   # 1000 étoiles en attente
+        g.coin = {"slot": 0, "left": 5}
+        g.collect_coin(0, "shooting_star")
+        self.assertEqual((g.stars, g.stars_total), (100, 100))
+
+    def test_random_effects_follow_weights(self):
+        g = coin_game(seed=42)
+        counts = {}
+        for _ in range(2000):
+            g.coin = {"slot": 0, "left": 5}
+            e = g.collect_coin(0)["effect"]
+            counts[e] = counts.get(e, 0) + 1
+        self.assertEqual(set(counts), {"frenzy", "jackpot", "helper", "shooting_star"})
+        self.assertGreater(counts["frenzy"], counts["helper"])
+        self.assertLess(counts["shooting_star"], 200)
 
 
 class TranscendTests(unittest.TestCase):

@@ -58,10 +58,17 @@ Voisinage, Renaissance, Transcendance, Boutiques, Clics, Temps et 4 Secrets.
 
 Idées : succès de défis et de biomes quand ils existeront, récompenses cosmétiques (thèmes de barre).
 
-### 1.2 Pièce dorée 🪙
-Toutes les 3–8 min, une pièce apparaît quelques secondes sur une case. Au clic, au hasard :
-**Frénésie** (x7 pendant 30 s), **Jackpot** (+15 min de revenus), **Coup de main** (amélioration gratuite).
-Bonus d'étoiles « Chance » : +10 % de fréquence par niveau.
+### ✅ 1.2 Pièce dorée 🪙 (faite)
+Toutes les 3–8 min (barre visible seulement), une pièce apparaît **12 s** sur une case occupée,
+avec un anneau qui se vide. Au clic, tirage pondéré (réglages dans `content.py`) :
+- **Frénésie** 40 % : revenus x7 pendant 30 s (compteur 🔥 sous l'argent, ne dure pas hors-ligne)
+- **Jackpot** 35 % : 15 min de revenus d'un coup
+- **Coup de main** 20 % : +5 niveaux gratuits au bâtiment sous la pièce
+- **Étoile filante** 5 % : +10 % des étoiles en attente (au moins 1)
+- Bonus d'étoiles 🍀 **Chance** : pièces 10 % plus fréquentes par niveau (max 10).
+- Succès : Chercheur d'or, Orpailleur, Midas, Frénésie + secret « Distrait ».
+
+À brancher plus tard : la pièce comme source de **Coffres de plans** (phase 2.4).
 
 ### 1.3 Notifications discrètes (désactivables)
 Nouveau bâtiment abordable, renaissance qui double le gain précédent, case achetable.
@@ -158,7 +165,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 1. ~~Phase 0~~ ✅
 2. ~~Phase 0.5 : Transcendance~~ ✅
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
-4. Pièce dorée + Coffres de plans (la pièce sert de source de coffres)
+4. ~~Pièce dorée~~ ✅ · **Coffres de plans** (la pièce servira de source de coffres)
 5. Évolutions, biomes, automatisation
 6. Défis, confort
 

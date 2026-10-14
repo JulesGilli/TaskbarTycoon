@@ -1,13 +1,15 @@
 """Logique du jeu, sans aucune dépendance à l'interface."""
 import json
 import math
+import random
 import time
 from collections import defaultdict
 
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
-from .content import (AURAS, BASE_SLOTS, BMAP, COPY_RULES, MAX_SLOTS, MILESTONES, OFFLINE_CAP,
-                      PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE, SAME_TYPE_BONUS,
-                      STAR_BONUS, STAR_UNIT, TRANSCEND_MIN)
+from .content import (AURAS, BASE_SLOTS, BMAP, COIN_EFFECTS, COIN_INTERVAL, COIN_LIFETIME,
+                      COPY_RULES, FRENZY_MULT, FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS,
+                      MILESTONES, OFFLINE_CAP, PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP,
+                      SAME_TYPE, SAME_TYPE_BONUS, SHOOTING_STAR, STAR_BONUS, STAR_UNIT, TRANSCEND_MIN)
 
 STAT_DEFAULTS = dict(
     play_time=0.0,          # secondes passées avec le jeu ouvert
@@ -26,17 +28,23 @@ STAT_DEFAULTS = dict(
     max_level=0,            # plus haut niveau atteint par un bâtiment
     rebirths_total=0,       # renaissances de toutes les transcendances
     best_sold_level=0,      # plus haut niveau d'un bâtiment vendu
+    coins_clicked=0,        # pièces dorées ramassées
+    coins_missed=0,         # pièces dorées laissées filer
+    frenzies=0,
+    coin_earned=0.0,        # argent gagné par les Jackpots
 )
 
 # Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
 #   build(i, bid)  upgrade(i, levels)  sell(i, bid, value)  swap(i, j)  slot(count)
 #   click(value)   rebirth(gain)       perk(pid, level)     offline(gain, seconds)
 #   transcend(gain, stars)              relic(rid, level)   achievement(aid)
+#   coin_spawn(i)  coin(i, effect, value)  coin_missed(i)
 
 
 class Game:
     def __init__(self):
         self._listeners = defaultdict(list)
+        self.rng = random.Random()
         self._reset_state()
         self._register_stats()
         self._register_achievements()
@@ -57,6 +65,10 @@ class Game:
         self.achievements = {}      # id -> date de déblocage (timestamp)
         self._ach_clock = 0.0
         self.stats = dict(STAT_DEFAULTS)
+        # Pièce dorée et effets temporaires : ne sont pas sauvegardés
+        self.coin = None            # {"slot": i, "left": secondes restantes}
+        self.coin_timer = self.next_coin_delay()
+        self.buffs = {}             # effet -> secondes restantes
 
     def wipe(self):
         """Efface toute la progression mais garde les écouteurs branchés."""
@@ -108,7 +120,7 @@ class Game:
 
     # ----- succès -----
     ACH_EVENTS = ("build", "upgrade", "sell", "swap", "slot", "click", "rebirth", "perk",
-                  "offline", "transcend", "relic")
+                  "offline", "transcend", "relic", "coin", "coin_missed")
 
     def _register_achievements(self):
         # enregistrés après les statistiques : elles sont déjà à jour quand on vérifie
@@ -152,7 +164,7 @@ class Game:
     def mult(self):
         return ((1 + self.star_bonus() * self.stars_total) * (1 + 0.25 * self.perk("prod"))
                 * (1 + RELIC_BONUS * self.relics_total) * 2 ** self.relic("cosmos")
-                * self.achievement_mult())
+                * self.achievement_mult() * self.buff_mult())
 
     def max_slots(self):
         return MAX_SLOTS + self.relic("horizon")
@@ -321,6 +333,10 @@ class Game:
         """Fait avancer le jeu de dt secondes pendant que le jeu est ouvert."""
         inc = self.income()
         self.earn(inc * dt)
+        for k in list(self.buffs):
+            self.buffs[k] -= dt
+            if self.buffs[k] <= 0:
+                del self.buffs[k]
         self.stats["play_time"] += dt
         self.stats["run_time"] += dt
         if inc > self.stats["best_income"]:
@@ -331,12 +347,73 @@ class Game:
             self.check_achievements()
 
     def offline(self, elapsed):
+        self.buffs.clear()          # une Frénésie ne dure pas pendant l'absence
+        self.coin = None
         t = min(max(0.0, elapsed), self.offline_cap())
         gain = self.income() * t * (0.25 + 0.15 * self.perk("offline"))
         self.earn(gain)
         self.stats["run_time"] += max(0.0, elapsed)
         self.emit("offline", gain=gain, seconds=t)
         return gain, t
+
+    # ----- pièce dorée -----
+    def buff_mult(self):
+        return FRENZY_MULT if self.buffs.get("frenzy", 0) > 0 else 1
+
+    def next_coin_delay(self):
+        lo, hi = COIN_INTERVAL
+        return self.rng.uniform(lo, hi) / (1 + 0.1 * self.perk("luck"))
+
+    def tick_coin(self, dt):
+        """À appeler seulement quand la barre est visible : fait apparaître et disparaître les pièces."""
+        if self.coin:
+            self.coin["left"] -= dt
+            if self.coin["left"] <= 0:
+                i = self.coin["slot"]
+                self.coin = None
+                self._inc("coins_missed")
+                self.emit("coin_missed", i=i)
+            return
+        self.coin_timer -= dt
+        if self.coin_timer > 0:
+            return
+        built = [i for i, s in enumerate(self.slots) if s]
+        if not built:
+            self.coin_timer = 30.0
+            return
+        self.coin = {"slot": self.rng.choice(built), "left": float(COIN_LIFETIME)}
+        self.coin_timer = self.next_coin_delay()
+        self.emit("coin_spawn", i=self.coin["slot"])
+
+    def collect_coin(self, i, effect=None):
+        """Ramasse la pièce si elle est sur la case i. Renvoie {"effect", "value"} ou None."""
+        if not self.coin or self.coin["slot"] != i:
+            return None
+        self.coin = None
+        if effect is None:
+            names, weights = zip(*COIN_EFFECTS)
+            effect = self.rng.choices(names, weights)[0]
+        if effect == "helper" and not self.slots[i]:
+            effect = "jackpot"          # plus de bâtiment sous la pièce
+        if effect == "frenzy":
+            self.buffs["frenzy"] = float(FRENZY_TIME)
+            self._inc("frenzies")
+            value = FRENZY_TIME
+        elif effect == "jackpot":
+            value = self.income() * JACKPOT_TIME
+            self.earn(value)
+            self._inc("coin_earned", value)
+        elif effect == "helper":
+            self.slots[i]["lvl"] += HELPER_LEVELS
+            value = HELPER_LEVELS
+            self.emit("upgrade", i=i, levels=HELPER_LEVELS)
+        else:   # shooting_star
+            value = max(1, int(self.stars_gain() * SHOOTING_STAR))
+            self.stars += value
+            self.stars_total += value
+        self._inc("coins_clicked")
+        self.emit("coin", i=i, effect=effect, value=value)
+        return {"effect": effect, "value": value}
 
     # ----- actions -----
     def build(self, i, bid):
