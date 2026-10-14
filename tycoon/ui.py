@@ -10,9 +10,10 @@ from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
-from .content import (AURAS, BMAP, BUILDINGS, COIN_LIFETIME, COPY_RULES, FRENZY_MULT, PAIR_RULES,
-                      PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, SAME_TYPE, SAME_TYPE_BONUS, STAR_UNIT,
-                      TRANSCEND_MIN)
+from .cards import (CARD_SLOTS, CARDS, CHESTS_PER_TRANSCEND, CMAP, LEVEL_COPIES, PITY, RARITIES,
+                    RARITY_ORDER, describe)
+from .content import (AURAS, BMAP, BUILDINGS, COIN_LIFETIME, COPY_RULES, FRENZY_MULT, PERKS, PMAP,
+                      RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TRANSCEND_MIN)
 from .game import Game
 from .util import fmt, fmt_mult, fmt_time
 
@@ -53,7 +54,7 @@ def rrect(c, x1, y1, x2, y2, r, **kw):
 
 class RebirthPanel:
     TABS = (("rebirth", "⭐ Renaissance", STAR), ("transcend", "🌌 Transcendance", VIOLET),
-            ("ach", "🏆 Succès", GOLD))
+            ("ach", "🏆 Succès", GOLD), ("cards", "🎴 Cartes", "#ffb340"))
 
     def __init__(self, app, tab="rebirth"):
         self.app = app
@@ -70,8 +71,8 @@ class RebirthPanel:
         head.pack(fill="x")
         self.tab_lbls = {}
         for key, text, _ in self.TABS:
-            lbl = tk.Label(head, text=text, font=f(15, True), bg=BG, cursor="hand2")
-            lbl.pack(side="left", padx=(0, round(14 * s)))
+            lbl = tk.Label(head, text=text, font=f(14, True), bg=BG, cursor="hand2")
+            lbl.pack(side="left", padx=(0, round(12 * s)))
             lbl.bind("<Button-1>", lambda e, k=key: self.show(k))
             self.tab_lbls[key] = lbl
         close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
@@ -84,6 +85,7 @@ class RebirthPanel:
         self._build_rebirth(self.pages["rebirth"])
         self._build_transcend(self.pages["transcend"])
         self._build_achievements(self.pages["ach"])
+        self._build_cards(self.pages["cards"])
 
         self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
         self.stats.pack(anchor="w", pady=(round(10 * s), 0))
@@ -134,6 +136,225 @@ class RebirthPanel:
         self.t_info, self.tb = self._header(page)
         self.tb.config(command=lambda: self.click("transcend"))
         self.relic_note, self.relic_rows = self._shop(page, "Boutique de reliques", RELICS, self.buy_relic)
+
+    # ----- onglet Cartes -----
+    def _card_tile(self, parent, cid=None):
+        """Petite tuile de carte : icône + niveau, bordure à la couleur de la rareté."""
+        s, f = self.s, self.f
+        fr = tk.Frame(parent, bg=BG2, highlightthickness=2, highlightbackground=BORDER, cursor="hand2")
+        icon = tk.Label(fr, font=(EMOJI, -round(16 * s)), bg=BG2, width=2, cursor="hand2")
+        icon.pack(padx=round(3 * s), pady=(round(2 * s), 0))
+        lvl = tk.Label(fr, font=f(10, True), bg=BG2, cursor="hand2")
+        lvl.pack(pady=(0, round(1 * s)))
+        fr.cid = cid
+        for w in (fr, icon, lvl):
+            w.bind("<Button-1>", lambda e, fr=fr: self.select_card(fr.cid))
+        fr.icon, fr.lvl = icon, lvl
+        return fr
+
+    def _build_cards(self, page):
+        s, f = self.s, self.f
+        self.card_head = tk.Label(page, font=f(13), fg=FG, bg=BG, justify="left", anchor="w")
+        self.card_head.pack(fill="x", pady=(round(8 * s), round(6 * s)))
+        btns = tk.Frame(page, bg=BG)
+        btns.pack(fill="x")
+        self.btn_open1 = tk.Button(btns, font=f(13, True), relief="flat", bd=0, cursor="hand2",
+                                   pady=round(5 * s), command=lambda: self.open_chests(1))
+        self.btn_open1.pack(side="left", fill="x", expand=True)
+        self.btn_open_all = tk.Button(btns, font=f(13, True), relief="flat", bd=0, cursor="hand2",
+                                      pady=round(5 * s), command=lambda: self.open_chests(200))
+        self.btn_open_all.pack(side="left", fill="x", expand=True, padx=(round(6 * s), 0))
+        self.btn_buy_chest = tk.Button(page, font=f(12, True), relief="flat", bd=0, cursor="hand2",
+                                       pady=round(4 * s), command=self.buy_chest)
+        self.btn_buy_chest.pack(fill="x", pady=(round(6 * s), 0))
+        self.card_result = tk.Label(page, font=f(13, True), fg=MUTED, bg=BG2, justify="left", anchor="w",
+                                    padx=round(8 * s), pady=round(6 * s), wraplength=round(470 * s),
+                                    text="Ouvre un coffre pour découvrir une carte.")
+        self.card_result.pack(fill="x", pady=(round(8 * s), 0))
+
+        tk.Frame(page, bg=BORDER, height=1).pack(fill="x", pady=round(10 * s))
+        self.equip_title = tk.Label(page, font=f(14, True), fg=FG, bg=BG)
+        self.equip_title.pack(anchor="w")
+        self.equip_row = tk.Frame(page, bg=BG)
+        self.equip_row.pack(anchor="w", pady=(round(4 * s), round(8 * s)))
+        self.equip_tiles = [self._card_tile(self.equip_row) for _ in range(CARD_SLOTS + 2)]
+
+        tk.Label(page, text="Collection", font=f(14, True), fg=FG, bg=BG).pack(anchor="w")
+        grid = tk.Frame(page, bg=BG)
+        grid.pack(fill="x", pady=(round(4 * s), 0))
+        self.coll_tiles = {}
+        for r, rarity in enumerate(RARITY_ORDER):
+            name, _, color, _, _ = RARITIES[rarity]
+            tk.Label(grid, text=name, font=f(11), fg=color, bg=BG, anchor="w") \
+                .grid(row=r, column=0, sticky="w", padx=(0, round(10 * s)))
+            col = 1
+            for c in CARDS:
+                if c["rarity"] != rarity:
+                    continue
+                tile = self._card_tile(grid, c["id"])
+                tile.grid(row=r, column=col, padx=round(2 * s), pady=round(2 * s))
+                self.coll_tiles[c["id"]] = tile
+                col += 1
+
+        det = tk.Frame(page, bg=BG2)
+        det.pack(fill="x", pady=(round(8 * s), 0))
+        self.card_info = tk.Label(det, font=f(12), fg=FG, bg=BG2, justify="left", anchor="w",
+                                  padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s))
+        self.card_info.pack(fill="x")
+        acts = tk.Frame(det, bg=BG2)
+        acts.pack(fill="x", padx=round(8 * s), pady=(0, round(6 * s)))
+        self.btn_equip = tk.Button(acts, font=f(12, True), relief="flat", bd=0, cursor="hand2",
+                                   width=12, command=self.toggle_equip)
+        self.btn_equip.pack(side="left")
+        self.btn_craft = tk.Button(acts, font=f(12, True), relief="flat", bd=0, cursor="hand2",
+                                   command=self.craft_card)
+        self.btn_craft.pack(side="left", padx=(round(6 * s), 0))
+        self.selected_card = None
+
+    def select_card(self, cid):
+        if cid:
+            self.selected_card = cid
+            self.refresh()
+
+    def open_chests(self, n):
+        g = self.app.g
+        results = []
+        while g.chests > 0 and len(results) < n:
+            results.append(g.open_chest())
+        if not results:
+            return
+        best = max(results, key=lambda r: RARITY_ORDER.index(r["rarity"]))
+        color = RARITIES[best["rarity"]][2]
+        if len(results) == 1:
+            r = results[0]
+            c = CMAP[r["cid"]]
+            text = f"{RARITIES[r['rarity']][0].upper()}  —  {c['icon']} {c['name']}"
+            if r["new"]:
+                text += "   ·   nouvelle carte !"
+            elif r["leveled"]:
+                text += f"   ·   niveau {r['level']} !"
+            if r["fragments"]:
+                text += f"   ·   déjà au max : +{r['fragments']} 🔹"
+            self.selected_card = r["cid"]
+        else:
+            counts = {}
+            for r in results:
+                counts[r["rarity"]] = counts.get(r["rarity"], 0) + 1
+            parts = [f"{counts[k]} {RARITIES[k][0].lower()}{'s' if counts[k] > 1 else ''}"
+                     for k in RARITY_ORDER if k in counts]
+            news = [CMAP[r["cid"]]["name"] for r in results if r["new"]]
+            frags = sum(r["fragments"] for r in results)
+            text = f"{len(results)} coffres : " + ", ".join(parts)
+            if news:
+                text += "\nNouvelles cartes : " + ", ".join(news)
+            if frags:
+                text += f"\n+{frags} 🔹 de doublons"
+            self.selected_card = best["cid"]
+        self.card_result.config(text=text, fg=color)
+        if best["rarity"] == "legendary":
+            c = CMAP[best["cid"]]
+            self.app.toast(f"✨  LÉGENDAIRE !  {c['icon']} {c['name']}", 6000, RARITIES["legendary"][2],
+                           urgent=True)
+        self.app.after_change()
+        self.app.save()
+
+    def buy_chest(self):
+        if self.app.g.buy_chest():
+            self.app.after_change()
+
+    def toggle_equip(self):
+        g, cid = self.app.g, self.selected_card
+        if not cid:
+            return
+        if cid in g.equipped:
+            g.unequip(cid)
+        else:
+            g.equip(cid)
+        self.app.after_change()
+
+    def craft_card(self):
+        g, cid = self.app.g, self.selected_card
+        if cid and g.craft(cid):
+            self.card_result.config(text=f"Fabriqué : {CMAP[cid]['icon']} {CMAP[cid]['name']}",
+                                    fg=RARITIES[CMAP[cid]["rarity"]][2])
+            self.app.after_change()
+
+    def _paint_tile(self, tile, cid):
+        g = self.app.g
+        tile.cid = cid
+        if not cid:
+            tile.config(highlightbackground=BORDER, bg=BG)
+            for w in (tile.icon, tile.lvl):
+                w.config(bg=BG)
+            tile.icon.config(text="＋", fg="#44445a")
+            tile.lvl.config(text="", fg=MUTED)
+            return
+        c = CMAP[cid]
+        lvl = g.card_level(cid)
+        color = RARITIES[c["rarity"]][2]
+        owned = lvl > 0
+        bg = "#2e2e3a" if cid == self.selected_card else BG2
+        tile.config(highlightbackground="white" if cid == self.selected_card else (color if owned else BORDER),
+                    bg=bg)
+        tile.icon.config(text=c["icon"], fg=color if owned else "#4a4a5a", bg=bg)
+        maxl = len(c["values"])
+        tile.lvl.config(text=("MAX" if lvl >= maxl and maxl > 1 else f"Nv {lvl}") if owned else "—",
+                        fg=FG if owned else "#4a4a5a", bg=bg)
+        if cid in g.equipped and tile in self.coll_tiles.values():
+            tile.lvl.config(fg=GREEN)
+
+    def refresh_cards(self, g):
+        nxt = PITY - g.pity
+        self.card_head.config(text=(
+            f"🎁 Coffres à ouvrir : {g.chests}      🔹 Fragments : {g.fragments}\n"
+            f"Épique ou mieux garanti d'ici {nxt} coffre{'s' if nxt > 1 else ''}   ·   "
+            f"cartes : {len(g.cards)}/{len(CARDS)}"))
+        self.style(self.btn_open1, "Ouvrir un coffre", g.chests > 0, "#b8860b")
+        self.style(self.btn_open_all, f"Tout ouvrir ({g.chests})", g.chests > 1, "#b8860b")
+        price = g.chest_price()
+        self.style(self.btn_buy_chest, f"Acheter un coffre  —  {fmt(price)}", g.money >= price, ACCENT)
+        n = g.card_slots()
+        self.equip_title.config(text=f"Cartes équipées ({len(g.equipped)}/{n})"
+                                     + ("" if n >= CARD_SLOTS + 2 else "   ·   +1 emplacement par transcendance"))
+        for k, tile in enumerate(self.equip_tiles):
+            if k < n:
+                tile.pack(side="left", padx=(0, round(4 * self.s)))
+                self._paint_tile(tile, g.equipped[k] if k < len(g.equipped) else None)
+            else:
+                tile.pack_forget()
+        for cid, tile in self.coll_tiles.items():
+            self._paint_tile(tile, cid)
+        cid = self.selected_card
+        if not cid:
+            self.card_info.config(text="Clique sur une carte pour la voir, l'équiper ou la fabriquer.\n"
+                                       "Doublons = niveau suivant ; au niveau max, ils donnent des 🔹.")
+            self.style(self.btn_equip, "Équiper", False, ACCENT)
+            self.style(self.btn_craft, "Fabriquer", False, ACCENT)
+            return
+        c = CMAP[cid]
+        lvl = g.card_level(cid)
+        maxl = len(c["values"])
+        copies = g.cards.get(cid, 0)
+        lines = [f"{c['icon']}  {c['name']}   ·   {RARITIES[c['rarity']][0]}   ·   "
+                 + (f"niveau {lvl}/{maxl}" if lvl else "pas encore obtenue"),
+                 describe(c, lvl or 1)]
+        if lvl and lvl < maxl:
+            lines.append(f"Niveau {lvl + 1} ({LEVEL_COPIES[lvl] - copies} exemplaire"
+                         f"{'s' if LEVEL_COPIES[lvl] - copies > 1 else ''} de plus) : {describe(c, lvl + 1)}")
+        self.card_info.config(text="\n".join(lines))
+        if cid in g.equipped:
+            self.style(self.btn_equip, "Retirer", True, RED)
+        else:
+            ok = lvl > 0 and len(g.equipped) < g.card_slots()
+            label = "Équiper" if lvl else "Pas obtenue"
+            if lvl and not ok:
+                label = "Emplacements pleins"
+            self.style(self.btn_equip, label, ok, GREEN)
+        cost = g.craft_cost(cid)
+        if lvl >= maxl:
+            self.style(self.btn_craft, "Déjà au max", False, ACCENT)
+        else:
+            self.style(self.btn_craft, f"Fabriquer — {cost} 🔹", g.fragments >= cost, ACCENT)
 
     def _build_achievements(self, page):
         s, f = self.s, self.f
@@ -232,14 +453,14 @@ class RebirthPanel:
     def refresh(self):
         g = self.app.g
         ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
-                 "ach": self.app.ach_unseen > 0}
+                 "ach": self.app.ach_unseen > 0, "cards": g.chests > 0}
         for key, text, color in self.TABS:
             self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
                                       fg=color if key == self.tab else MUTED)
         if self.tab == "ach":
             self.app.ach_unseen = 0
         {"rebirth": self.refresh_rebirth, "transcend": self.refresh_transcend,
-         "ach": self.refresh_achievements}[self.tab](g)
+         "ach": self.refresh_achievements, "cards": self.refresh_cards}[self.tab](g)
         st = g.stats
         fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
         self.stats.config(text=(
@@ -464,6 +685,14 @@ class App:
         self.plus_c.bind("<Leave>", lambda e: self.set_hover(None))
         self.bind_tip(self.plus_c, self.plus_tip)
 
+        self.chest_c = tk.Canvas(bar, width=cw, height=Hi, bg=BG, highlightthickness=0, cursor="hand2")
+        self.chest_c.bind("<Button-1>", lambda e: self.open_panel("cards"))
+        self.chest_c.bind("<Enter>", lambda e: self.set_hover("chest"))
+        self.chest_c.bind("<Leave>", lambda e: self.set_hover(None))
+        self.bind_tip(self.chest_c, lambda: f"🎁  {self.g.chests} coffre{'s' if self.g.chests > 1 else ''}"
+                                            " de plans à ouvrir\nClic : ouvrir l'onglet Cartes")
+        self.chest_shown = False
+
         self.star_c = tk.Canvas(bar, width=cw, height=Hi, bg=BG, highlightthickness=0, cursor="hand2")
         self.star_c.pack(side="left")
         self.star_c.bind("<Button-1>", lambda e: self.toggle_panel())
@@ -517,6 +746,12 @@ class App:
         if s is None:
             rrect(c, x1, y1, x2, y2, r, fill="#2c2c36" if hover else BG2,
                   outline=flash_col or ("#55556a" if hover else "#383846"), width=1)
+            if g.card_value("bridge") and 0 < i < len(g.slots) - 1 and g.slots[i - 1] and g.slots[i + 1]:
+                link = self.link_color(i - 1, i + 1)
+                if link:   # le Pont relie les deux voisins par-dessus cette case
+                    cy = (y1 + y2) / 2
+                    lh = max(1, round(S * 0.05))
+                    c.create_rectangle(0, cy - lh, S + gap, cy + lh, fill=link, outline="")
             c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 1, text="+", fill=FG if hover else MUTED,
                           font=(UI, -round(S * 0.5)))
             self.draw_coin(c, i, x1, y1, x2, y2)
@@ -555,7 +790,7 @@ class App:
         cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
         R = self.S * (0.36 if self.pulse else 0.32)
         # anneau qui se vide : temps restant pour la ramasser
-        frac = max(0.0, min(1.0, coin["left"] / COIN_LIFETIME))
+        frac = max(0.0, min(1.0, coin["left"] / coin.get("life", COIN_LIFETIME)))
         ring = R + max(3, self.S * 0.08)
         c.create_arc(cx - ring, cy - ring, cx + ring, cy + ring, start=90, extent=-359.9 * frac,
                      style="arc", outline="#fff3b0" if frac > 0.3 else RED, width=max(2, round(self.S * 0.06)))
@@ -600,6 +835,27 @@ class App:
         c.create_text((x1 + x2) / 2, y2 - S * 0.16, text=fmt(g.slot_cost()), fill=GREEN if ok else MUTED,
                       font=(UI, -round(S * 0.21)))
 
+    def draw_chest(self):
+        c, g = self.chest_c, self.g
+        show = g.chests > 0
+        if show != self.chest_shown:
+            if show:
+                c.pack(side="left", before=self.star_c)
+            else:
+                c.pack_forget()
+            self.chest_shown = show
+        if not show:
+            return
+        c.delete("all")
+        S, p, gap = self.S, self.pad, self.gap
+        x1, y1, x2, y2 = gap // 2, p, gap // 2 + S, p + S
+        hover = self.hover == "chest"
+        rrect(c, x1, y1, x2, y2, max(4, S // 5), fill="#4a3412" if (self.pulse or hover) else "#3a2a10",
+              outline="#ffb340", width=1)
+        c.create_text((x1 + x2) / 2, y1 + S * 0.40, text="🎁", fill="#ffb340", font=(EMOJI, -round(S * 0.42)))
+        c.create_text((x1 + x2) / 2, y2 - S * 0.15, text=f"x{g.chests}", fill="#ffb340",
+                      font=(UIB, -round(S * 0.22)))
+
     def draw_star(self):
         c, g = self.star_c, self.g
         c.delete("all")
@@ -636,6 +892,7 @@ class App:
         for i in range(len(self.slot_canvases)):
             self.draw_slot(i)
         self.draw_plus()
+        self.draw_chest()
         self.draw_star()
         if self.tip_src and self.tip and not self.hidden:
             self.tip_update()
@@ -715,6 +972,12 @@ class App:
             lines.append(f"Recherche (toute la barre) : +{(g.aura_mult() - 1) * 100:.0f} %")
         if s["b"] in AURAS:
             lines.append(f"Donne +{AURAS[s['b']][0] * 100:g} % à toute la barre")
+        boost = g.card_value("boost", s["b"])
+        if boost:
+            lines.append(f"Carte : +{boost * 100:.0f} %")
+        corner = g.cornerstone_bonus(i)
+        if corner:
+            lines.append(f"🏛 Pierre angulaire : +{corner * 100:.0f} %")
         if nm:
             lines.append(f"Revenu x2 au niveau {nm}")
         lines += ["", f"Clic : améliorer — {fmt(g.upgrade_cost(s))}",
@@ -783,6 +1046,8 @@ class App:
         elif effect == "helper":
             b = BMAP[g.slots[i]["b"]]
             text, color = f"🛠  Coup de main :  {b['icon']} {b['name']} +{value} niveaux", GREEN
+        elif effect == "chest":
+            text, color = "🎁  Coffre de plans !  (onglet 🎴 Cartes)", "#ffb340"
         else:
             text, color = f"🌠  Étoile filante :  +{fmt(value)} ⭐", STAR
         self.toast(text, 4000, color, urgent=True)
@@ -978,24 +1243,27 @@ class App:
 
     # ----- guide des voisins -----
     def guide_effects(self, bid):
-        """Effets reçus par bid (et ce qu'il fait à toute la barre) : liste de (texte, couleur)."""
+        """Effets reçus par bid de chaque voisin, cartes équipées comprises : liste de (texte, couleur)."""
         g = self.g
         b = BMAP[bid]
         out = []
-        pct, _ = SAME_TYPE.get(bid, (SAME_TYPE_BONUS, ""))
-        out.append((pct, f"{pct * 100:+.0f} % {b['icon']} {b['name']}"))
-        for (a, nb), (pct, _) in PAIR_RULES.items():
-            if a == bid and nb == "*":
-                out.append((pct, f"{pct * 100:+.0f} % par voisin différent"))
-            elif a == bid and g.building_unlocked(nb):
-                out.append((pct, f"{pct * 100:+.0f} % {BMAP[nb]['icon']} {BMAP[nb]['name']}"))
-            elif a == "*" and nb == bid:
-                out.append((pct, f"{pct * 100:+.0f} % à chacun de ses voisins"))
+        same = sum(p for _, p in g.neighbor_effects(bid, bid))
+        if same:
+            out.append((same, f"{same * 100:+.0f} % {b['icon']} {b['name']}"))
+        wild = g.rule_value((bid, "*"))
+        if wild:
+            out.append((wild, f"{wild * 100:+.0f} % par voisin différent"))
+        for nb in BUILDINGS:
+            if nb["id"] == bid or not g.building_unlocked(nb["id"]):
+                continue
+            v = sum(p for _, p in g.neighbor_effects(bid, nb["id"])) - wild
+            if abs(v) > 1e-9:
+                out.append((v, f"{v * 100:+.0f} % {nb['icon']} {nb['name']}"))
         rows = [(t, GREEN if p > 0 else RED) for p, t in out]
         if bid in AURAS:
             rows.append((f"+{AURAS[bid][0] * 100:g} % à toute la barre", INFO))
         if bid in COPY_RULES:
-            rows.append((f"copie {COPY_RULES[bid][0] * 100:g} % de ses voisins", INFO))
+            rows.append((f"copie {(COPY_RULES[bid][0] + g.card_value('copy')) * 100:g} % de ses voisins", INFO))
         return rows
 
     def show_guide(self):
@@ -1019,7 +1287,10 @@ class App:
         close.bind("<Button-1>", lambda e: self.close_guide())
         tk.Label(body, text="Ce que chaque bâtiment reçoit de ses voisins directs (gauche et droite).\n"
                             "Les effets s'additionnent.  Sur la barre : trait vert = bonus, rouge = malus,\n"
-                            "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné.",
+                            "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné."
+                            + ("\nCartes équipées comprises : " + ", ".join(
+                                f"{CMAP[c]['icon']} {CMAP[c]['name']}" for c in self.g.equipped)
+                               if self.g.equipped else ""),
                  font=f(11), fg=MUTED, bg=BG, justify="left").pack(anchor="w", pady=(round(4 * s), round(8 * s)))
         grid = tk.Frame(body, bg=BG)
         grid.pack(fill="x")
@@ -1063,8 +1334,9 @@ class App:
             self.after_change(rebuild=True)
             self.save()
             pct = self.g.stars_total * self.g.star_bonus() * 100
-            self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐   (bonus total +{fmt(pct)} %)",
-                       6000, STAR)
+            chests = Game.chests_for_rebirth(gain)
+            self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐  +{chests} 🎁"
+                       f"   (bonus total +{fmt(pct)} %)", 6000, STAR)
 
     def do_transcend(self):
         g = self.g
@@ -1076,7 +1348,8 @@ class App:
             self.save()
             new = [b for b in BUILDINGS if g.building_unlocked(b["id"]) and b["id"] not in unlocked_before]
             extra = "".join(f"   ·   {b['icon']} {b['name']} débloqué" for b in new)
-            self.toast(f"🌌  Transcendance n°{g.transcendences} !  +{fmt(gain)} ◆{extra}", 8000, VIOLET)
+            self.toast(f"🌌  Transcendance n°{g.transcendences} !  +{fmt(gain)} ◆  +{CHESTS_PER_TRANSCEND} 🎁"
+                       f"{extra}", 8000, VIOLET)
 
     def reset_position(self):
         self.tb = taskbar_rect()

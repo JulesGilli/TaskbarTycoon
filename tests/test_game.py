@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tycoon import save as savefile  # noqa: E402
 from tycoon.achievements import ACHIEVEMENTS, CATEGORIES  # noqa: E402
+from tycoon.cards import CMAP, level_for  # noqa: E402
 from tycoon.content import STAR_UNIT as STAR_UNIT_FOR_TESTS  # noqa: E402
 from tycoon.game import STAT_DEFAULTS, Game  # noqa: E402
 
@@ -386,9 +387,201 @@ class CoinTests(unittest.TestCase):
             g.coin = {"slot": 0, "left": 5}
             e = g.collect_coin(0)["effect"]
             counts[e] = counts.get(e, 0) + 1
-        self.assertEqual(set(counts), {"frenzy", "jackpot", "helper", "shooting_star"})
+        self.assertEqual(set(counts), {"frenzy", "jackpot", "helper", "chest", "shooting_star"})
         self.assertGreater(counts["frenzy"], counts["helper"])
         self.assertLess(counts["shooting_star"], 200)
+
+
+def with_card(g, cid, copies=1):
+    g.cards[cid] = copies
+    if cid not in g.equipped:
+        g.equipped.append(cid)
+    return g
+
+
+class ChestTests(unittest.TestCase):
+    def test_levels_follow_copies(self):
+        compost = CMAP["compost"]
+        self.assertEqual([level_for(n, compost) for n in (0, 1, 2, 3, 4, 8, 16, 99)], [0, 1, 2, 2, 3, 4, 5, 5])
+        self.assertEqual(level_for(5, CMAP["bridge"]), 1)          # le Pont n'a qu'un niveau
+
+    def test_open_chest_and_auto_equip(self):
+        g = Game()
+        g.rng = random.Random(7)
+        g.chests = 1
+        res = g.open_chest()
+        self.assertTrue(res["new"])
+        self.assertEqual(g.cards[res["cid"]], 1)
+        self.assertEqual(g.equipped, [res["cid"]])
+        self.assertIn("card_1", g.achievements)
+        self.assertEqual(g.chests, 1)               # le succès « Premier plan » offre un coffre
+        g.chests = 0
+        self.assertIsNone(g.open_chest())
+
+    def test_pity_guarantees_an_epic(self):
+        g = Game()
+        g.rng = random.Random(1)
+        g.pity = 19
+        g.chests = 1
+        self.assertIn(g.open_chest()["rarity"], ("epic", "legendary"))
+        self.assertEqual(g.pity, 0)
+
+    def test_rarity_weights(self):
+        g = Game()
+        g.rng = random.Random(5)
+        g.chests = 4000
+        counts = {}
+        for _ in range(4000):
+            r = g.open_chest()["rarity"]
+            counts[r] = counts.get(r, 0) + 1
+        self.assertGreater(counts["common"], counts["rare"])
+        self.assertGreater(counts["rare"], counts["epic"])
+        self.assertGreater(counts["epic"], counts["legendary"])
+        self.assertGreater(counts["legendary"], 0)
+        self.assertGreater(g.fragments, 0)          # les cartes au max donnent des fragments
+
+    def test_duplicates_level_up_then_give_fragments(self):
+        g = Game()
+        g.cards["compost"] = 15
+        res = g._add_card("compost")
+        self.assertTrue(res["leveled"])
+        self.assertEqual(res["level"], 5)
+        res = g._add_card("compost")
+        self.assertEqual(res["fragments"], 5)
+        self.assertEqual(g.cards["compost"], 16)
+
+    def test_craft(self):
+        g = Game()
+        g.fragments = 59
+        self.assertIsNone(g.craft("filter"))         # 60 fragments pour une rare
+        g.fragments = 60
+        self.assertTrue(g.craft("filter")["new"])
+        self.assertEqual(g.fragments, 0)
+
+    def test_equip_limit(self):
+        g = Game()
+        for cid in ("compost", "dynamite", "magnet", "filter"):
+            g.cards[cid] = 1
+        self.assertTrue(all(g.equip(c) for c in ("compost", "dynamite", "magnet")))
+        self.assertFalse(g.equip("filter"))          # 3 emplacements
+        g.transcendences = 1
+        self.assertTrue(g.equip("filter"))
+        self.assertTrue(g.unequip("compost"))
+        self.assertFalse(g.equip("bridge"))          # pas possédée
+
+    def test_chest_sources(self):
+        g = Game()
+        g.on("chests", lambda game, count, source: None)
+        self.assertEqual([Game.chests_for_rebirth(n) for n in (1, 9, 10, 999, 1000)], [1, 1, 2, 3, 4])
+        g.earn(1e7)                                  # 10 étoiles -> 2 coffres
+        before = g.chests
+        g.rebirth()
+        achievements_chests = len(g.achievements)
+        self.assertGreaterEqual(g.chests - before, 2)
+        g.chests = 0
+        g.stars_total = 1_000_000
+        g.transcend()
+        self.assertGreaterEqual(g.chests, 5)
+        self.assertGreater(achievements_chests, 0)
+
+    def test_chest_price_grows_and_resets(self):
+        g = row("farm")
+        g.money = 1e9
+        p1 = g.chest_price()
+        self.assertTrue(g.buy_chest())
+        self.assertAlmostEqual(g.chest_price(), p1 * 1.6)
+        g.earn(1e7)
+        g.rebirth()
+        self.assertEqual(g.chests_bought_run, 0)
+
+    def test_coin_can_drop_a_chest(self):
+        g = coin_game()
+        g.coin = {"slot": 0, "left": 5}
+        g.collect_coin(0, "chest")
+        self.assertGreaterEqual(g.chests, 1)
+
+
+class CardEffectTests(unittest.TestCase):
+    def test_filter_removes_pollution(self):
+        g = row("farm", "factory")
+        self.assertEqual(g.adjacency(0), [("Pollution", -0.30)])
+        with_card(g, "filter")
+        self.assertEqual(g.adjacency(0), [])
+        g.cards["filter"] = 4                        # niveau 3
+        self.assertEqual(g.adjacency(0), [("Filtre à particules", 0.2)])
+
+    def test_cartel_and_architect_on_same_type(self):
+        g = with_card(row("bank", "bank"), "cartel", 2)
+        self.assertEqual(g.adjacency(0), [("Entente", 0.1)])
+        g = with_card(row("farm", "farm"), "architect")
+        self.assertAlmostEqual(g.adjacency_mult(0), 1.40)
+
+    def test_new_rule_both_ways(self):
+        g = with_card(row("farm", "bank"), "golden_fields")
+        self.assertEqual(g.adjacency(0), [("Crédit agricole", 0.3)])
+        self.assertEqual(g.adjacency(1), [("Crédit agricole", 0.3)])
+
+    def test_bridge_jumps_one_empty_tile(self):
+        g = row("farm", None, "saw", None, None, "farm")
+        self.assertEqual(g._neighbors(0), [])
+        with_card(g, "bridge")
+        self.assertEqual(g._neighbors(0), [2])
+        self.assertEqual(g._neighbors(2), [0])
+        self.assertEqual(g._neighbors(5), [])        # deux cases vides : trop loin
+        self.assertEqual(g.adjacency(0), [("Village", 0.40)])
+
+    def test_cornerstone(self):
+        g = row(None, "mine", "farm", "saw", "farm")
+        base = g.adjacency_mult(1)
+        with_card(g, "cornerstone")
+        others = sum(max(0, sum(p for _, p in g.adjacency(j))) for j in (2, 3, 4))
+        self.assertAlmostEqual(g.adjacency_mult(1), base + 0.25 * others)
+        self.assertAlmostEqual(g.cornerstone_bonus(2), 0)
+
+    def test_boost_copy_and_stars(self):
+        g = row("farm")
+        base = g.income()
+        with_card(g, "compost")
+        self.assertAlmostEqual(g.income(), base * 1.2)
+        g = row("farm", "portal")
+        before = g.copied_income(1)
+        with_card(g, "echo_amp")
+        self.assertAlmostEqual(g.copied_income(1), before * 1.5)
+        g = Game()
+        g.run_earned = STAR_UNIT_FOR_TESTS * 100 ** 2
+        self.assertEqual(g.stars_gain(), 100)
+        with_card(g, "astrologer")
+        self.assertEqual(g.stars_gain(), 110)
+        need = g.next_star_at()
+        g.run_earned = need + 1
+        self.assertEqual(g.stars_gain(), 111)
+
+    def test_magnet_offline_click_jackpot(self):
+        g = with_card(row("farm"), "magnet")
+        self.assertEqual(g.coin_lifetime(), 15)
+        g.coin_timer = 0
+        g.tick_coin(0.1)
+        self.assertEqual(g.coin["life"], 15)
+        g = with_card(row("farm"), "night_shift")
+        g.perks["offline"] = 5                       # déjà 100 % : la carte ne dépasse pas le plafond
+        inc = g.income()
+        gain, t = g.offline(100)
+        self.assertAlmostEqual(gain, inc * 100)
+        g = with_card(row("farm"), "fairy_fingers")
+        self.assertAlmostEqual(g.click_value(), 1 + g.income() * 1.25)
+        g = with_card(row("farm"), "prospector")
+        g.coin = {"slot": 0, "left": 5}
+        inc = g.income()
+        self.assertAlmostEqual(g.collect_coin(0, "jackpot")["value"], inc * 900 * 1.2)
+
+    def test_cards_survive_rebirth_and_transcend(self):
+        g = with_card(Game(), "compost")
+        g.earn(1e7)
+        g.rebirth()
+        g.stars_total = 1_000_000
+        g.transcend()
+        self.assertEqual(g.equipped, ["compost"])
+        self.assertEqual(g.card_slots(), 4)
 
 
 class TranscendTests(unittest.TestCase):
@@ -508,6 +701,21 @@ class SaveTests(TempSaveDir):
         self.assertEqual(g.perks["prod"], 13)
         self.assertEqual(len(g.slots), 7)
         self.assertEqual(g.slots[5]["lvl"], 55)
+
+    def test_v4_save_gets_a_chest_per_achievement(self):
+        old = dict(V1_SAVE, version=4, achievements={"build_1": 1.0, "earn_1e+03": 2.0, "level_10": 3.0})
+        d = savefile.migrate(json.loads(json.dumps(old)))
+        self.assertEqual(d["chests"], 3)
+        self.assertEqual((d["cards"], d["equipped"], d["fragments"]), ({}, [], 0))
+
+    def test_cards_roundtrip(self):
+        g = with_card(Game(), "bridge")
+        g.chests, g.fragments, g.pity = 4, 33, 7
+        savefile.write_save(g.to_dict())
+        h = Game()
+        h.from_dict(savefile.load_save())
+        self.assertEqual((h.cards, h.equipped, h.chests, h.fragments, h.pity),
+                         ({"bridge": 1}, ["bridge"], 4, 33, 7))
 
     def test_roundtrip(self):
         g = layout_game()

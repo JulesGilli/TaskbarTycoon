@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 
-SAVE_VERSION = 4
+SAVE_VERSION = 5
 
 
 def save_dir():
@@ -48,7 +48,18 @@ def _v3_to_v4(d):
     return d
 
 
-MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
+def _v4_to_v5(d):
+    """v5 : coffres de plans et cartes. Un coffre offert par succès déjà débloqué."""
+    d.setdefault("cards", {})
+    d.setdefault("equipped", [])
+    d.setdefault("chests", len(d.get("achievements") or {}))
+    d.setdefault("fragments", 0)
+    d.setdefault("pity", 0)
+    d.setdefault("chests_bought_run", 0)
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5}
 
 
 def migrate(d):

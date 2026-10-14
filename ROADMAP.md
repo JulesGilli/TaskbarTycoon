@@ -119,18 +119,27 @@ plus l'Usine mais gêne la Banque…). 3 tiers × 9 bâtiments = 27 pièces de p
 Débloqués après X renaissances : Trou noir 🕳 (malus à ses deux voisins, énorme revenu),
 Ruche cosmique (bonus qui s'étend à 2 cases), Usine à réalités, Bibliothèque infinie…
 
-### 2.4 Coffres de plans 🎁 (gacha léger, jamais d'argent réel)
-- **Comment on en gagne** : pièce dorée (rare), succès, renaissance (1 par tranche d'étoiles),
-  et achat avec l'argent du jeu à prix croissant.
-- **Ce qu'ils contiennent** : des **cartes** qui modifient le puzzle plutôt que des chiffres bruts :
-  - *Filtre à particules* (rare) : l'Usine ne pollue plus ses voisins
-  - *Ferme dorée* (épique) : une variante de la Ferme, +100 % et synergie avec la Banque
-  - *Pont* (rare) : deux cases séparées par une case vide comptent comme voisines
-  - *Pierre angulaire* (légendaire) : une case dont le bâtiment reçoit les bonus de toutes les autres
-- **Raretés** : Commune 60 %, Rare 30 %, Épique 9 %, Légendaire 1 %.
-- **Garde-fous** : épique garanti tous les 20 coffres ; les doublons donnent des fragments pour
-  améliorer une carte déjà possédée ; collection visible dans un onglet 🎴.
-- Les cartes équipées restent après une renaissance (nombre d'emplacements limité → choix).
+### ✅ 2.4 Coffres de plans 🎁 (faits — gacha léger, jamais d'argent réel)
+Tout est dans `tycoon/cards.py`.
+- **Sources** : 1 par succès (rétroactif : 1 par succès déjà débloqué), renaissance (1 + 1 par
+  puissance de 10 d'étoiles), transcendance (5), pièce dorée (8 %), achat (10 min de revenus, x1.6
+  à chaque achat dans la partie).
+- **17 cartes** — Communes : boosts de Ferme/Scierie/Mine, hors-ligne, clic, Jackpot ·
+  Rares : Filtre à particules, Entente, Radiateur, Amortisseurs (annulent un malus puis le
+  retournent en bonus), Aimant (pièces +3–8 s) · Épiques : **Pont** (saute une case vide),
+  Crédit agricole (Ferme ↔ Banque), Astrologue (+étoiles), Écho amplifié (Portail) ·
+  Légendaires : **Pierre angulaire**, **Grand architecte** (tous les voisins du même type).
+- **Raretés** : 60 / 30 / 9 / 1 %, épique ou mieux garanti tous les 20 coffres.
+- **Niveaux** : 1, 2, 4, 8, 16 exemplaires → niveaux 1 à 5 ; au max, les doublons donnent des 🔹
+  (5/15/50/200) qui fabriquent la carte choisie (20/60/200/800).
+- **Équipement** : 3 emplacements, +1 par transcendance (5 max) ; gardées pour toujours.
+- UI : onglet 🎴 (ouvrir 1 / tout, acheter, collection par rareté, détail, équiper, fabriquer),
+  tuile 🎁 sur la barre quand il y a des coffres, toast spécial pour une légendaire,
+  trait du Pont dessiné sur la case vide, guide et infobulles qui tiennent compte des cartes.
+- 6 succès de cartes. Sauvegarde v5.
+
+Idées : cartes liées aux bâtiments cosmiques, cartes « malus contre gros bonus », emplacement de carte
+en relique, événement « coffre doré » rare.
 
 ---
 
@@ -165,7 +174,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 1. ~~Phase 0~~ ✅
 2. ~~Phase 0.5 : Transcendance~~ ✅
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
-4. ~~Pièce dorée~~ ✅ · **Coffres de plans** (la pièce servira de source de coffres)
+4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
 5. Évolutions, biomes, automatisation
 6. Défis, confort
 

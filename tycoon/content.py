@@ -38,10 +38,11 @@ JACKPOT_TIME = 15 * 60        # Jackpot : 15 min de revenus d'un coup
 HELPER_LEVELS = 5             # Coup de main : niveaux gratuits pour le bâtiment sous la pièce
 SHOOTING_STAR = 0.10          # Étoile filante : 10 % des étoiles en attente (au moins 1)
 COIN_EFFECTS = [              # (effet, poids du tirage)
-    ("frenzy", 40),
-    ("jackpot", 35),
-    ("helper", 20),
-    ("shooting_star", 5),
+    ("frenzy", 38),
+    ("jackpot", 32),
+    ("helper", 18),
+    ("chest", 8),             # un coffre de plans
+    ("shooting_star", 4),
 ]
 
 # --- Transcendance ----------------------------------------------------------

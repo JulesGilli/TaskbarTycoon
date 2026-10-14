@@ -5,13 +5,14 @@ tant qu'il n'est pas débloqué. Les conditions sont vérifiées après chaque a
 """
 import time
 
+from .cards import CARDS, CMAP
 from .content import BMAP, BUILDINGS, PMAP
 from .util import fmt
 
 ACH_BONUS = 0.02
 
 CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Voisinage", "Renaissance",
-              "Transcendance", "Boutiques", "Clics", "Pièces", "Temps", "Secrets"]
+              "Transcendance", "Boutiques", "Clics", "Pièces", "Cartes", "Temps", "Secrets"]
 
 BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
 COSMIC_TYPES = [b["id"] for b in BUILDINGS if b.get("transcend")]
@@ -109,7 +110,7 @@ _add("Voisinage", "🎼", "conductor", "Chef d'orchestre", "Un bâtiment avec +1
 _add("Voisinage", "☯", "harmony", "Harmonie", "8 bâtiments de 4 types ou plus, aucun gêné",
      _harmony)
 _add("Voisinage", "⛓", "chain", "Chaîne", "6 bâtiments identiques d'affilée (qui s'entraident)",
-     lambda g: _longest_run(g, lambda b: g.neighbor_effects(b, b)[0][1] > 0) >= 6)
+     lambda g: _longest_run(g, lambda b: sum(p for _, p in g.neighbor_effects(b, b)) > 0) >= 6)
 
 # Renaissance
 for v, name in [(1, "Renouveau"), (5, "Habitué"), (10, "Phénix"), (25, "Éternel retour")]:
@@ -150,6 +151,17 @@ for v, name in [(1, "Chercheur d'or"), (25, "Orpailleur"), (100, "Midas")]:
          "Ramasser une pièce dorée" if v == 1 else f"Ramasser {v} pièces dorées",
          lambda g, v=v: g.stats["coins_clicked"] >= v)
 _add("Pièces", "🔥", "frenzy", "Frénésie", "Profiter d'une Frénésie", lambda g: g.stats["frenzies"] >= 1)
+
+# Cartes
+_add("Cartes", "🎴", "card_1", "Premier plan", "Obtenir une carte", lambda g: len(g.cards) >= 1)
+_add("Cartes", "🎴", "card_10", "Archiviste", "Obtenir 10 cartes différentes", lambda g: len(g.cards) >= 10)
+_add("Cartes", "📚", "card_all", "Encyclopédie", "Obtenir toutes les cartes",
+     lambda g: len(g.cards) >= len(CARDS))
+_add("Cartes", "🍀", "card_legend", "Coup de chance", "Obtenir une carte légendaire",
+     lambda g: any(CMAP[c]["rarity"] == "legendary" for c in g.cards))
+_add("Cartes", "💪", "card_max", "Pleine puissance", "Monter une carte au niveau maximum",
+     lambda g: any(g.card_level(c) >= len(CMAP[c]["values"]) > 1 for c in g.cards))
+_add("Cartes", "🎁", "chests_50", "Déballeur", "Ouvrir 50 coffres", lambda g: g.stats["chests_opened"] >= 50)
 
 # Temps
 for v, name in [(3600, "Pause café"), (36000, "Fidèle"), (360000, "Locataire de la barre")]:

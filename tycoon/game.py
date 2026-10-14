@@ -6,6 +6,8 @@ import time
 from collections import defaultdict
 
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
+from .cards import (CARD_SLOTS, CARDS, CHEST_INCOME_SECONDS, CHEST_MIN_PRICE, CHEST_PRICE_GROWTH,
+                    CHESTS_PER_TRANSCEND, CMAP, PITY, RARITIES, RARITY_ORDER, level_for)
 from .content import (AURAS, BASE_SLOTS, BMAP, COIN_EFFECTS, COIN_INTERVAL, COIN_LIFETIME,
                       COPY_RULES, FRENZY_MULT, FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS,
                       MILESTONES, OFFLINE_CAP, PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP,
@@ -32,6 +34,9 @@ STAT_DEFAULTS = dict(
     coins_missed=0,         # pièces dorées laissées filer
     frenzies=0,
     coin_earned=0.0,        # argent gagné par les Jackpots
+    chests_opened=0,
+    chests_bought=0,
+    cards_crafted=0,
 )
 
 # Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
@@ -39,6 +44,7 @@ STAT_DEFAULTS = dict(
 #   click(value)   rebirth(gain)       perk(pid, level)     offline(gain, seconds)
 #   transcend(gain, stars)              relic(rid, level)   achievement(aid)
 #   coin_spawn(i)  coin(i, effect, value)  coin_missed(i)
+#   chests(count, source)  card(cid, level, new, fragments)  equip(cid, on)
 
 
 class Game:
@@ -48,6 +54,7 @@ class Game:
         self._reset_state()
         self._register_stats()
         self._register_achievements()
+        self._register_chests()
 
     def _reset_state(self):
         self.money = 10.0
@@ -64,6 +71,12 @@ class Game:
         self.transcendences = 0
         self.achievements = {}      # id -> date de déblocage (timestamp)
         self._ach_clock = 0.0
+        self.cards = {}             # id -> exemplaires obtenus
+        self.equipped = []          # cartes actives (gardées après renaissance et transcendance)
+        self.chests = 0             # coffres pas encore ouverts
+        self.fragments = 0          # 🔹 pour fabriquer des cartes
+        self.pity = 0               # coffres ouverts depuis le dernier épique ou mieux
+        self.chests_bought_run = 0  # achats de coffres dans la partie en cours (fait monter le prix)
         self.stats = dict(STAT_DEFAULTS)
         # Pièce dorée et effets temporaires : ne sont pas sauvegardés
         self.coin = None            # {"slot": i, "left": secondes restantes}
@@ -120,7 +133,7 @@ class Game:
 
     # ----- succès -----
     ACH_EVENTS = ("build", "upgrade", "sell", "swap", "slot", "click", "rebirth", "perk",
-                  "offline", "transcend", "relic", "coin", "coin_missed")
+                  "offline", "transcend", "relic", "coin", "coin_missed", "card", "equip")
 
     def _register_achievements(self):
         # enregistrés après les statistiques : elles sont déjà à jour quand on vérifie
@@ -146,6 +159,33 @@ class Game:
 
     def achievement_mult(self):
         return 1 + ACH_BONUS * len(self.achievements)
+
+    # ----- cartes : effets -----
+    def card_level(self, cid):
+        return level_for(self.cards.get(cid, 0), CMAP[cid])
+
+    def card_value(self, kind, target=None):
+        """Somme des effets des cartes équipées de ce type (et de cette cible)."""
+        total = 0.0
+        for cid in self.equipped:
+            c = CMAP[cid]
+            if c["kind"] == kind and (target is None or c.get("target") == target):
+                total += c["values"][self.card_level(cid) - 1]
+        return total
+
+    def _card_rule(self, key):
+        """(valeur, nom de la carte) si une carte équipée remplace cette règle de voisinage."""
+        for cid in self.equipped:
+            c = CMAP[cid]
+            if c["kind"] == "rule" and key in c["target"]:
+                return c["values"][self.card_level(cid) - 1], c["name"]
+        return None
+
+    def card_slots(self):
+        return CARD_SLOTS + min(2, self.transcendences)
+
+    def coin_lifetime(self):
+        return COIN_LIFETIME + self.card_value("magnet")
 
     # ----- calculs -----
     def perk(self, pid):
@@ -186,21 +226,51 @@ class Game:
         return BMAP[s["b"]]["cost"] * 0.6 * 1.2 ** lvl * self.discount()
 
     # ----- voisinage -----
-    @staticmethod
-    def neighbor_effects(bid, nb):
+    def neighbor_effects(self, bid, nb):
         """Effets qu'un voisin de type nb a sur un bâtiment de type bid : liste de (nom, bonus)."""
         if bid == nb:
             pct, name = SAME_TYPE.get(bid, (SAME_TYPE_BONUS, "Synergie"))
-            return [(name, pct)]
+            card = self._card_rule((bid, bid))
+            if card:
+                pct, name = card
+            out = [(name, pct)] if pct else []
+            extra = self.card_value("architect")
+            if extra:
+                out.append(("Grand architecte", extra))
+            return out
         out = []
         for key in ((bid, nb), (bid, "*"), ("*", nb)):
+            card = self._card_rule(key)
             rule = PAIR_RULES.get(key)
-            if rule:
+            if card:
+                if card[0]:
+                    out.append((card[1], card[0]))
+            elif rule:
                 out.append((rule[1], rule[0]))
         return out
 
+    def rule_value(self, key):
+        """Valeur effective d'une règle de paire (carte comprise), 0 si elle n'existe pas."""
+        card = self._card_rule(key)
+        if card:
+            return card[0]
+        rule = PAIR_RULES.get(key)
+        return rule[0] if rule else 0.0
+
     def _neighbors(self, i):
-        return [j for j in (i - 1, i + 1) if 0 <= j < len(self.slots) and self.slots[j]]
+        """Voisins occupés de la case i (le Pont saute une case vide)."""
+        n = len(self.slots)
+        bridge = self.card_value("bridge") > 0
+        out = []
+        for d in (-1, 1):
+            j = i + d
+            if not 0 <= j < n:
+                continue
+            if self.slots[j]:
+                out.append(j)
+            elif bridge and 0 <= j + d < n and self.slots[j + d]:
+                out.append(j + d)
+        return out
 
     def adjacency(self, i):
         """Effets de voisinage sur la case i : liste de (nom, bonus), bonus négatif = malus."""
@@ -211,7 +281,17 @@ class Game:
         return out
 
     def adjacency_mult(self, i):
-        return max(0.0, 1 + sum(p for _, p in self.adjacency(i)))
+        return max(0.0, 1 + sum(p for _, p in self.adjacency(i)) + self.cornerstone_bonus(i))
+
+    def cornerstone_bonus(self, i):
+        """Pierre angulaire : le bâtiment le plus à gauche reçoit une part des bonus des autres."""
+        part = self.card_value("cornerstone")
+        if not part:
+            return 0.0
+        built = [j for j, s in enumerate(self.slots) if s]
+        if not built or built[0] != i:
+            return 0.0
+        return part * sum(max(0.0, sum(p for _, p in self.adjacency(j))) for j in built[1:])
 
     def link(self, i, j):
         """(effet de j sur i, effet de i sur j) pour deux cases voisines occupées, sinon None."""
@@ -236,14 +316,15 @@ class Game:
     def _base_income(self, i):
         """Revenu d'une case avec son voisinage, avant aura, copie et multiplicateurs globaux."""
         s = self.slots[i]
-        return BMAP[s["b"]]["inc"] * s["lvl"] * self.milestone_mult(s["lvl"]) * self.adjacency_mult(i)
+        return (BMAP[s["b"]]["inc"] * s["lvl"] * self.milestone_mult(s["lvl"]) * self.adjacency_mult(i)
+                * (1 + self.card_value("boost", s["b"])))
 
     def copied_income(self, i):
         """Part de revenu copiée sur les voisins (Portail), avant multiplicateurs globaux."""
         rule = COPY_RULES.get(self.slots[i]["b"])
         if not rule:
             return 0.0
-        return rule[0] * sum(self._base_income(j) for j in self._neighbors(i)
+        return (rule[0] + self.card_value("copy")) * sum(self._base_income(j) for j in self._neighbors(i)
                              if self.slots[j]["b"] not in COPY_RULES)
 
     def slot_income(self, i):
@@ -278,7 +359,7 @@ class Game:
         return dict(delta=after - before, own_pct=own_pct, neighbors_delta=after - before - own)
 
     def click_value(self):
-        return 1 + self.income() * (0.25 + 1.0 * self.perk("click"))
+        return 1 + self.income() * (0.25 + 1.0 * self.perk("click") + self.card_value("click"))
 
     def slot_cost(self):
         k = len(self.slots) - BASE_SLOTS - self.perk("land")
@@ -288,10 +369,10 @@ class Game:
         return 10.0 * 10 ** self.perk("start")
 
     def stars_gain(self):
-        return int(math.sqrt(max(0.0, self.run_earned) / STAR_UNIT))
+        return int(math.sqrt(max(0.0, self.run_earned) / STAR_UNIT) * (1 + self.card_value("stars")) + 1e-9)
 
     def next_star_at(self):
-        return STAR_UNIT * (self.stars_gain() + 1) ** 2
+        return STAR_UNIT * ((self.stars_gain() + 1) / (1 + self.card_value("stars"))) ** 2
 
     def perk_cost(self, pid):
         p = PMAP[pid]
@@ -350,7 +431,7 @@ class Game:
         self.buffs.clear()          # une Frénésie ne dure pas pendant l'absence
         self.coin = None
         t = min(max(0.0, elapsed), self.offline_cap())
-        gain = self.income() * t * (0.25 + 0.15 * self.perk("offline"))
+        gain = self.income() * t * min(1.0, 0.25 + 0.15 * self.perk("offline") + self.card_value("offline"))
         self.earn(gain)
         self.stats["run_time"] += max(0.0, elapsed)
         self.emit("offline", gain=gain, seconds=t)
@@ -381,7 +462,8 @@ class Game:
         if not built:
             self.coin_timer = 30.0
             return
-        self.coin = {"slot": self.rng.choice(built), "left": float(COIN_LIFETIME)}
+        life = float(self.coin_lifetime())
+        self.coin = {"slot": self.rng.choice(built), "left": life, "life": life}
         self.coin_timer = self.next_coin_delay()
         self.emit("coin_spawn", i=self.coin["slot"])
 
@@ -400,13 +482,16 @@ class Game:
             self._inc("frenzies")
             value = FRENZY_TIME
         elif effect == "jackpot":
-            value = self.income() * JACKPOT_TIME
+            value = self.income() * JACKPOT_TIME * (1 + self.card_value("jackpot"))
             self.earn(value)
             self._inc("coin_earned", value)
         elif effect == "helper":
             self.slots[i]["lvl"] += HELPER_LEVELS
             value = HELPER_LEVELS
             self.emit("upgrade", i=i, levels=HELPER_LEVELS)
+        elif effect == "chest":
+            value = 1
+            self.give_chests(1, "coin")
         else:   # shooting_star
             value = max(1, int(self.stars_gain() * SHOOTING_STAR))
             self.stars += value
@@ -414,6 +499,95 @@ class Game:
         self._inc("coins_clicked")
         self.emit("coin", i=i, effect=effect, value=value)
         return {"effect": effect, "value": value}
+
+    # ----- coffres et cartes -----
+    def _register_chests(self):
+        self.on("achievement", lambda g, **d: self.give_chests(1, "achievement"))
+
+    def give_chests(self, n, source):
+        if n > 0:
+            self.chests += n
+            self.emit("chests", count=n, source=source)
+
+    @staticmethod
+    def chests_for_rebirth(gain):
+        """1 coffre par renaissance, +1 par puissance de 10 d'étoiles gagnées."""
+        return 1 + int(math.log10(gain)) if gain >= 1 else 0
+
+    def chest_price(self):
+        return max(CHEST_MIN_PRICE, self.income() * CHEST_INCOME_SECONDS) * CHEST_PRICE_GROWTH ** self.chests_bought_run
+
+    def buy_chest(self):
+        price = self.chest_price()
+        if self.money < price:
+            return False
+        self.money -= price
+        self.chests_bought_run += 1
+        self._inc("chests_bought")
+        self.give_chests(1, "shop")
+        return True
+
+    def _roll_rarity(self):
+        if self.pity >= PITY - 1:       # filet de sécurité : épique ou mieux
+            pool = [r for r in RARITY_ORDER if r in ("epic", "legendary")]
+        else:
+            pool = RARITY_ORDER
+        return self.rng.choices(pool, [RARITIES[r][1] for r in pool])[0]
+
+    def _add_card(self, cid):
+        """Ajoute un exemplaire : monte de niveau, ou donne des fragments si la carte est au max."""
+        c = CMAP[cid]
+        before = self.card_level(cid)
+        new = cid not in self.cards
+        frags = 0
+        if before >= len(c["values"]):
+            frags = RARITIES[c["rarity"]][3]
+            self.fragments += frags
+        else:
+            self.cards[cid] = self.cards.get(cid, 0) + 1
+        level = self.card_level(cid)
+        if new and len(self.equipped) < self.card_slots():
+            self.equipped.append(cid)   # première carte obtenue : équipée d'office s'il reste de la place
+        self.emit("card", cid=cid, level=level, new=new, fragments=frags)
+        return dict(cid=cid, rarity=c["rarity"], level=level, new=new, leveled=level > before,
+                    fragments=frags)
+
+    def open_chest(self):
+        """Ouvre un coffre : renvoie le résultat (voir _add_card) ou None s'il n'y en a pas."""
+        if self.chests < 1:
+            return None
+        self.chests -= 1
+        rarity = self._roll_rarity()
+        self.pity = 0 if rarity in ("epic", "legendary") else self.pity + 1
+        cid = self.rng.choice([c["id"] for c in CARDS if c["rarity"] == rarity])
+        self._inc("chests_opened")
+        return self._add_card(cid)
+
+    def craft_cost(self, cid):
+        return RARITIES[CMAP[cid]["rarity"]][4]
+
+    def craft(self, cid):
+        """Fabrique un exemplaire d'une carte avec des fragments (pas si elle est déjà au max)."""
+        c = CMAP[cid]
+        if self.card_level(cid) >= len(c["values"]) or self.fragments < self.craft_cost(cid):
+            return None
+        self.fragments -= self.craft_cost(cid)
+        self._inc("cards_crafted")
+        return self._add_card(cid)
+
+    def equip(self, cid):
+        if cid in self.equipped or cid not in self.cards or len(self.equipped) >= self.card_slots():
+            return False
+        self.equipped.append(cid)
+        self.emit("equip", cid=cid, on=True)
+        return True
+
+    def unequip(self, cid):
+        if cid not in self.equipped:
+            return False
+        self.equipped.remove(cid)
+        self.emit("equip", cid=cid, on=False)
+        return True
 
     # ----- actions -----
     def build(self, i, bid):
@@ -500,7 +674,9 @@ class Game:
         self.money = self.start_money()
         self.run_earned = 0.0
         self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        self.chests_bought_run = 0
         self.emit("rebirth", gain=gain)
+        self.give_chests(self.chests_for_rebirth(gain), "rebirth")
         return gain
 
     def transcend(self):
@@ -523,7 +699,9 @@ class Game:
         self.money = self.start_money()
         self.run_earned = 0.0
         self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        self.chests_bought_run = 0
         self.emit("transcend", gain=gain, stars=stars)
+        self.give_chests(CHESTS_PER_TRANSCEND, "transcend")
         return gain
 
     def buy_relic(self, rid):
@@ -551,7 +729,9 @@ class Game:
                     perks=self.perks, slots=self.slots, stats=self.stats,
                     relics=self.relics, relics_total=self.relics_total,
                     relic_perks=self.relic_perks, transcendences=self.transcendences,
-                    achievements=self.achievements)
+                    achievements=self.achievements, cards=self.cards, equipped=self.equipped,
+                    chests=self.chests, fragments=self.fragments, pity=self.pity,
+                    chests_bought_run=self.chests_bought_run)
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -566,6 +746,12 @@ class Game:
         self.relic_perks = {k: int(v) for k, v in (d.get("relic_perks") or {}).items() if k in RMAP}
         self.transcendences = int(d.get("transcendences", 0))
         self.achievements = {k: float(v) for k, v in (d.get("achievements") or {}).items() if k in AMAP}
+        self.cards = {k: int(v) for k, v in (d.get("cards") or {}).items() if k in CMAP and int(v) > 0}
+        self.equipped = [c for c in (d.get("equipped") or []) if c in self.cards][:self.card_slots()]
+        self.chests = int(d.get("chests", 0))
+        self.fragments = int(d.get("fragments", 0))
+        self.pity = int(d.get("pity", 0))
+        self.chests_bought_run = int(d.get("chests_bought_run", 0))
         slots = []
         for s in d.get("slots", [])[:self.max_slots()]:
             if isinstance(s, dict) and s.get("b") in BMAP:
