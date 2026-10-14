@@ -8,7 +8,8 @@ from collections import defaultdict
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
 from .cards import (CARD_SLOTS, CARDS, CHEST_INCOME_SECONDS, CHEST_MIN_PRICE, CHEST_PRICE_GROWTH,
                     CHESTS_PER_TRANSCEND, CMAP, PITY, RARITIES, RARITY_ORDER, level_for)
-from .content import (AURAS, BASE_SLOTS, BMAP, COIN_EFFECTS, COIN_INTERVAL, COIN_LIFETIME,
+from .content import (AURAS, BASE_SLOTS, BIOME_CHOICES, BIOME_MAP, BIOMES, BMAP, COIN_EFFECTS,
+                      COIN_INTERVAL, COIN_LIFETIME,
                       COPY_RULES, EVOLUTIONS, EVOLVE_COST, EVOLVE_LEVEL, FORMS, FRENZY_MULT,
                       FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS, MILESTONES, OFFLINE_CAP,
                       PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE, SAME_TYPE_BONUS,
@@ -48,7 +49,7 @@ STAT_DEFAULTS = dict(
 #   transcend(gain, stars)              relic(rid, level)   achievement(aid)
 #   coin_spawn(i)  coin(i, effect, value)  coin_missed(i)
 #   chests(count, source)  card(cid, level, new, fragments)  equip(cid, on)
-#   evolve(i, form, tier)
+#   evolve(i, form, tier)  biome(bid)
 
 
 class Game:
@@ -82,6 +83,9 @@ class Game:
         self.pity = 0               # coffres ouverts depuis le dernier épique ou mieux
         self.chests_bought_run = 0  # achats de coffres dans la partie en cours (fait monter le prix)
         self.forms_seen = []        # formes évoluées déjà obtenues (affichées dans le guide)
+        self.biome = "plains"       # biome de la partie en cours
+        self.biome_offers = []      # biomes proposés à la prochaine renaissance (tirés une fois par partie)
+        self.biomes_seen = []
         self.stats = dict(STAT_DEFAULTS)
         # Pièce dorée et effets temporaires : ne sont pas sauvegardés
         self.coin = None            # {"slot": i, "left": secondes restantes}
@@ -138,7 +142,8 @@ class Game:
 
     # ----- succès -----
     ACH_EVENTS = ("build", "upgrade", "sell", "swap", "slot", "click", "rebirth", "perk",
-                  "offline", "transcend", "relic", "coin", "coin_missed", "card", "equip", "evolve")
+                  "offline", "transcend", "relic", "coin", "coin_missed", "card", "equip", "evolve",
+                  "biome")
 
     def _register_achievements(self):
         # enregistrés après les statistiques : elles sont déjà à jour quand on vérifie
@@ -206,13 +211,48 @@ class Game:
         """Bonus de revenus apporté par chaque étoile gagnée."""
         return STAR_BONUS + 0.02 * self.relic("echo")
 
+    # ----- biomes -----
+    def biome_data(self):
+        return BIOME_MAP.get(self.biome, BIOME_MAP["plains"])
+
+    def biome_effect(self, key, default=1.0):
+        return self.biome_data().get(key, default)
+
+    def biome_boost(self, fam):
+        boost = self.biome_data().get("boost", {})
+        if fam in boost:
+            return boost[fam]
+        return 1.0 if BMAP[fam].get("transcend") else boost.get("_base", 1.0)
+
+    def available_biomes(self):
+        return [b["id"] for b in BIOMES if b["id"] != "plains" and b.get("transcend", 0) <= self.transcendences]
+
+    def roll_biome_offers(self):
+        pool = self.available_biomes()
+        k = min(len(pool), BIOME_CHOICES + self.relic("atlas"))
+        self.biome_offers = self.rng.sample(pool, k)
+        return self.biome_offers
+
+    def ensure_biome_offers(self):
+        """Tirage une seule fois par partie : rouvrir le panneau ne relance pas les dés."""
+        if not self.biome_offers:
+            self.roll_biome_offers()
+        return self.biome_offers
+
+    def _enter_biome(self, bid):
+        self.biome = bid if bid in BIOME_MAP else "plains"
+        if self.biome != "plains" and self.biome not in self.biomes_seen:
+            self.biomes_seen.append(self.biome)
+        self.biome_offers = []
+        self.emit("biome", bid=self.biome)
+
     def mult(self):
         return ((1 + self.star_bonus() * self.stars_total) * (1 + 0.25 * self.perk("prod"))
                 * (1 + RELIC_BONUS * self.relics_total) * 2 ** self.relic("cosmos")
-                * self.achievement_mult() * self.buff_mult())
+                * self.achievement_mult() * self.buff_mult() * self.biome_effect("income"))
 
     def max_slots(self):
-        return MAX_SLOTS + self.relic("horizon")
+        return min(MAX_SLOTS + self.relic("horizon"), self.biome_effect("slots_cap", 10 ** 9))
 
     def offline_cap(self):
         return OFFLINE_CAP + 4 * 3600 * self.relic("warp")
@@ -224,12 +264,12 @@ class Game:
         return sum(1 for s in self.slots if s and s["b"] == bid)
 
     def build_cost(self, bid):
-        return BMAP[bid]["cost"] * 1.15 ** self.count(bid) * self.discount()
+        return BMAP[bid]["cost"] * 1.15 ** self.count(bid) * self.discount() * self.biome_effect("cost")
 
     def upgrade_cost(self, s, lvl=None):
         lvl = s["lvl"] if lvl is None else lvl
         return (BMAP[s["b"]]["cost"] * 0.6 * 1.2 ** lvl * self.discount()
-                * TIER_UPGRADE_COST ** s.get("t", 0))
+                * TIER_UPGRADE_COST ** s.get("t", 0) * self.biome_effect("cost"))
 
     # ----- évolutions -----
     @staticmethod
@@ -286,7 +326,7 @@ class Game:
             card = self._card_rule(key)
             if card:
                 return card
-            rule = PAIR_RULES.get(key)
+            rule = self.biome_data().get("rules", {}).get(key) or PAIR_RULES.get(key)
             if rule:
                 return rule
         return None
@@ -304,12 +344,14 @@ class Game:
             extra = self.card_value("architect")
             if extra:
                 out.append(("Grand architecte", extra))
-            return out
-        ca, cb = self._chain(a), self._chain(b)
-        found = [self._lookup([(x, y) for x in ca for y in cb]),
-                 self._lookup([(x, "*") for x in ca]),
-                 self._lookup([("*", y) for y in cb])]
-        return [(r[1], r[0]) for r in found if r and r[0]]
+        else:
+            ca, cb = self._chain(a), self._chain(b)
+            found = [self._lookup([(x, y) for x in ca for y in cb]),
+                     self._lookup([(x, "*") for x in ca]),
+                     self._lookup([("*", y) for y in cb])]
+            out = [(r[1], r[0]) for r in found if r and r[0]]
+        scale = self.biome_effect("adjacency")      # Archipel : tous les effets x2
+        return [(n, p * scale) for n, p in out] if scale != 1 else out
 
     def wildcard(self, fid, receiving=True):
         """Bonus « n'importe quel voisin » reçu (receiving) ou infligé par cette forme."""
@@ -378,19 +420,21 @@ class Game:
         """Bonus appliqué à toute la barre (Laboratoires...)."""
         return 1 + sum(self.aura(s) for s in self.slots if s)
 
-    @staticmethod
-    def milestone_mult(lvl):
-        return 2 ** sum(1 for m in MILESTONES if lvl >= m)
+    def milestones(self):
+        shift = self.biome_effect("milestone_shift", 0)
+        return [m - shift for m in MILESTONES]
 
-    @staticmethod
-    def next_milestone(lvl):
-        return next((m for m in MILESTONES if m > lvl), None)
+    def milestone_mult(self, lvl):
+        return 2 ** sum(1 for m in self.milestones() if lvl >= m)
+
+    def next_milestone(self, lvl):
+        return next((m for m in self.milestones() if m > lvl), None)
 
     def _base_income(self, i):
         """Revenu d'une case avec son voisinage, avant aura, copie et multiplicateurs globaux."""
         s = self.slots[i]
         return (BMAP[s["b"]]["inc"] * TIER_INCOME ** s.get("t", 0) * s["lvl"] * self.milestone_mult(s["lvl"])
-                * self.adjacency_mult(i) * (1 + self.card_value("boost", s["b"])))
+                * self.adjacency_mult(i) * (1 + self.card_value("boost", s["b"])) * self.biome_boost(s["b"]))
 
     def copied_income(self, i):
         """Part de revenu copiée sur les voisins (Portail), avant multiplicateurs globaux."""
@@ -441,11 +485,14 @@ class Game:
     def start_money(self):
         return 10.0 * 10 ** self.perk("start")
 
+    def star_gain_mult(self):
+        return (1 + self.card_value("stars")) * self.biome_effect("stars")
+
     def stars_gain(self):
-        return int(math.sqrt(max(0.0, self.run_earned) / STAR_UNIT) * (1 + self.card_value("stars")) + 1e-9)
+        return int(math.sqrt(max(0.0, self.run_earned) / STAR_UNIT) * self.star_gain_mult() + 1e-9)
 
     def next_star_at(self):
-        return STAR_UNIT * ((self.stars_gain() + 1) / (1 + self.card_value("stars"))) ** 2
+        return STAR_UNIT * ((self.stars_gain() + 1) / self.star_gain_mult()) ** 2
 
     def perk_cost(self, pid):
         p = PMAP[pid]
@@ -504,7 +551,8 @@ class Game:
         self.buffs.clear()          # une Frénésie ne dure pas pendant l'absence
         self.coin = None
         t = min(max(0.0, elapsed), self.offline_cap())
-        gain = self.income() * t * min(1.0, 0.25 + 0.15 * self.perk("offline") + self.card_value("offline"))
+        eff = min(1.0, 0.25 + 0.15 * self.perk("offline") + self.card_value("offline"))
+        gain = self.income() * t * eff if self.biome_effect("offline", True) else 0.0
         self.earn(gain)
         self.stats["run_time"] += max(0.0, elapsed)
         self.emit("offline", gain=gain, seconds=t)
@@ -516,7 +564,7 @@ class Game:
 
     def next_coin_delay(self):
         lo, hi = COIN_INTERVAL
-        return self.rng.uniform(lo, hi) / (1 + 0.1 * self.perk("luck"))
+        return self.rng.uniform(lo, hi) / (1 + 0.1 * self.perk("luck")) / self.biome_effect("coin_rate")
 
     def tick_coin(self, dt):
         """À appeler seulement quand la barre est visible : fait apparaître et disparaître les pièces."""
@@ -555,7 +603,7 @@ class Game:
             self._inc("frenzies")
             value = FRENZY_TIME
         elif effect == "jackpot":
-            value = self.income() * JACKPOT_TIME * (1 + self.card_value("jackpot"))
+            value = self.income() * JACKPOT_TIME * (1 + self.card_value("jackpot")) * self.biome_effect("jackpot")
             self.earn(value)
             self._inc("coin_earned", value)
         elif effect == "helper":
@@ -732,10 +780,13 @@ class Game:
         self.emit("click", value=v)
         return v
 
-    def rebirth(self):
+    def rebirth(self, biome="plains"):
+        """Renaissance ; biome = un des biomes proposés (ou la Plaine, toujours possible)."""
         gain = self.stars_gain()
         if gain < 1:
             return 0
+        if biome != "plains" and biome not in self.ensure_biome_offers():
+            biome = "plains"
         st = self.stats
         st["best_run_earned"] = max(st["best_run_earned"], self.run_earned)
         if st["fastest_rebirth"] is None or st["run_time"] < st["fastest_rebirth"]:
@@ -744,6 +795,7 @@ class Game:
         self.stars += gain
         self.stars_total += gain
         self.rebirths += 1
+        self._enter_biome(biome)        # avant de recréer les cases : l'Archipel en limite le nombre
         self.money = self.start_money()
         self.run_earned = 0.0
         self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
@@ -769,6 +821,7 @@ class Game:
         self.stars = 0
         self.stars_total = 0
         self.rebirths = 0
+        self._enter_biome("plains")     # une transcendance repart toujours en Plaine
         self.money = self.start_money()
         self.run_earned = 0.0
         self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
@@ -804,7 +857,8 @@ class Game:
                     relic_perks=self.relic_perks, transcendences=self.transcendences,
                     achievements=self.achievements, cards=self.cards, equipped=self.equipped,
                     chests=self.chests, fragments=self.fragments, pity=self.pity,
-                    chests_bought_run=self.chests_bought_run, forms_seen=self.forms_seen)
+                    chests_bought_run=self.chests_bought_run, forms_seen=self.forms_seen,
+                    biome=self.biome, biome_offers=self.biome_offers, biomes_seen=self.biomes_seen)
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -819,6 +873,9 @@ class Game:
         self.relic_perks = {k: int(v) for k, v in (d.get("relic_perks") or {}).items() if k in RMAP}
         self.transcendences = int(d.get("transcendences", 0))
         self.achievements = {k: float(v) for k, v in (d.get("achievements") or {}).items() if k in AMAP}
+        self.biome = d.get("biome") if d.get("biome") in BIOME_MAP else "plains"
+        self.biome_offers = [b for b in (d.get("biome_offers") or []) if b in BIOME_MAP and b != "plains"]
+        self.biomes_seen = [b for b in (d.get("biomes_seen") or []) if b in BIOME_MAP]
         self.cards = {k: int(v) for k, v in (d.get("cards") or {}).items() if k in CMAP and int(v) > 0}
         self.equipped = [c for c in (d.get("equipped") or []) if c in self.cards][:self.card_slots()]
         self.chests = int(d.get("chests", 0))

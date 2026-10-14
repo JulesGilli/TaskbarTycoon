@@ -12,8 +12,9 @@ from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, tas
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
 from .cards import (CARD_SLOTS, CARDS, CHESTS_PER_TRANSCEND, CMAP, LEVEL_COPIES, PITY, RARITIES,
                     RARITY_ORDER, describe)
-from .content import (BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS, FRENZY_MULT,
-                      PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME, TRANSCEND_MIN)
+from .content import (BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS,
+                      FRENZY_MULT, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME,
+                      TRANSCEND_MIN)
 from .game import Game
 from .util import fmt, fmt_mult, fmt_time
 
@@ -130,7 +131,51 @@ class RebirthPanel:
     def _build_rebirth(self, page):
         self.info, self.rb = self._header(page)
         self.rb.config(command=lambda: self.click("rebirth"))
+        self.biome_box = tk.Frame(page, bg=BG)      # affiché seulement pendant le choix du biome
+        self.choosing = False
         self.star_note, self.rows = self._shop(page, "Boutique d'étoiles", PERKS, self.buy)
+
+    def _biome_card(self, parent, bid, row, col):
+        s, f = self.s, self.f
+        b = BIOME_MAP[bid]
+        color = b["color"] or GREEN
+        card = tk.Frame(parent, bg=BG2, highlightthickness=2, highlightbackground=color, cursor="hand2")
+        card.grid(row=row, column=col, sticky="nsew", padx=round(3 * s), pady=round(3 * s))
+        head = tk.Label(card, text=f"{b['icon']}  {b['name']}", font=f(13, True), fg=color, bg=BG2,
+                        anchor="w", cursor="hand2")
+        head.pack(fill="x", padx=round(8 * s), pady=(round(5 * s), 0))
+        body = tk.Label(card, text="\n".join(b["desc"]), font=f(11), fg=FG, bg=BG2, justify="left",
+                        anchor="w", cursor="hand2")
+        body.pack(fill="x", padx=round(8 * s), pady=(0, round(6 * s)))
+        for w in (card, head, body):
+            w.bind("<Button-1>", lambda e, bid=bid: self.choose_biome(bid))
+            w.bind("<Enter>", lambda e, c=card: c.config(bg="#30303c"), add="+")
+            w.bind("<Leave>", lambda e, c=card: c.config(bg=BG2), add="+")
+
+    def open_biome_choice(self):
+        s, f = self.s, self.f
+        for w in self.biome_box.winfo_children():
+            w.destroy()
+        tk.Label(self.biome_box, text="Choisis le biome de ta prochaine partie :", font=f(13, True),
+                 fg=FG, bg=BG).pack(anchor="w", pady=(round(8 * s), round(2 * s)))
+        grid = tk.Frame(self.biome_box, bg=BG)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="b")
+        grid.columnconfigure(1, weight=1, uniform="b")
+        options = self.app.g.ensure_biome_offers() + ["plains"]
+        for k, bid in enumerate(options):
+            self._biome_card(grid, bid, k // 2, k % 2)
+        self.biome_box.pack(fill="x", after=self.rb)
+        self.choosing = True
+
+    def close_biome_choice(self):
+        self.biome_box.pack_forget()
+        self.choosing = False
+
+    def choose_biome(self, bid):
+        self.close_biome_choice()
+        self.app.do_rebirth(bid)
+        self.refresh()
 
     def _build_transcend(self, page):
         self.t_info, self.tb = self._header(page)
@@ -419,6 +464,13 @@ class RebirthPanel:
         g = self.app.g
         if (g.stars_gain() if kind == "rebirth" else g.relics_gain()) < 1:
             return
+        if kind == "rebirth":   # choisir un biome sert de confirmation
+            if self.choosing:
+                self.close_biome_choice()
+            else:
+                self.open_biome_choice()
+            self.refresh()
+            return
         if time.time() < self.confirm[kind]:
             self.confirm[kind] = 0
             if kind == "rebirth":
@@ -490,18 +542,22 @@ class RebirthPanel:
     def refresh_rebirth(self, g):
         gain = g.stars_gain()
         pct = g.star_bonus() * 100
+        b = g.biome_data()
         self.info.config(text=(
+            f"Biome actuel : {b['icon']} {b['name']} — {', '.join(b['desc'])}\n\n"
             f"Étoiles à dépenser : {fmt(g.stars)}      Gagnées au total : {fmt(g.stars_total)}\n"
             f"Bonus permanent : +{fmt(g.stars_total * pct)} % de revenus\n"
             f"Renaissances : {g.rebirths}\n\n"
             f"Gains de cette partie : {fmt(g.run_earned)}\n"
             f"Prochaine étoile à : {fmt(g.next_star_at())}"))
         if gain >= 1:
-            if time.time() < self.confirm["rebirth"]:
-                self.style(self.rb, "Sûr ? Re-clique pour tout recommencer", True, RED)
+            if self.choosing:
+                self.style(self.rb, "Annuler", True, RED)
             else:
-                self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐", True, "#b8860b")
+                self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐   (choisir un biome)", True, "#b8860b")
         else:
+            if self.choosing:
+                self.close_biome_choice()
             self.style(self.rb, f"Renaissance possible dès {fmt(STAR_UNIT)} gagnés", False, BG2)
         self.star_note.config(text=f"Dépenser une étoile ne fait pas perdre son bonus de +{pct:g} %.")
         self._shop_rows(self.rows, PMAP, g.perk, g.perk_maxed, g.perk_cost, g.stars, "⭐", ACCENT)
@@ -898,6 +954,9 @@ class App:
 
     def refresh_ui(self):
         g = self.g
+        border = g.biome_data()["color"] or BORDER
+        if self.root.cget("bg") != border:
+            self.root.configure(bg=border)
         self.money_lbl.config(text=fmt(g.money))
         frenzy = g.buffs.get("frenzy")
         if frenzy:
@@ -952,9 +1011,11 @@ class App:
 
     def money_tip(self):
         g = self.g
+        b = g.biome_data()
         return (f"Clic : +{fmt(g.click_value())}\n"
                 f"Revenus : {fmt(g.income())}/s   (multiplicateur {fmt_mult(g.mult())})\n"
-                f"Gagné cette partie : {fmt(g.run_earned)}")
+                f"Gagné cette partie : {fmt(g.run_earned)}\n"
+                f"Biome : {b['icon']} {b['name']} — {', '.join(b['desc'])}")
 
     def slot_tip(self, i):
         g = self.g
@@ -989,6 +1050,9 @@ class App:
             lines.append(f"Recherche (toute la barre) : +{(g.aura_mult() - 1) * 100:.0f} %")
         if g.aura(s):
             lines.append(f"Donne +{g.aura(s) * 100:g} % à toute la barre")
+        bb = g.biome_boost(s["b"])
+        if bb != 1:
+            lines.append(f"Biome {g.biome_data()['icon']} : x{bb:g}")
         boost = g.card_value("boost", s["b"])
         if boost:
             lines.append(f"Carte : +{boost * 100:.0f} %")
@@ -1352,6 +1416,8 @@ class App:
                             "orange = l'un gagne et l'autre perd, ▼ = bâtiment gêné.\n"
                             f"Les formes évoluées (★) apparaissent ici une fois découvertes "
                             f"({len(self.g.forms_seen)}/{len(FORMS) - len(BUILDINGS)})."
+                            + (f"\nBiome : {self.g.biome_data()['icon']} {self.g.biome_data()['name']}"
+                               " (compris dans les valeurs)" if self.g.biome != "plains" else "")
                             + ("\nCartes équipées comprises : " + ", ".join(
                                 f"{CMAP[c]['icon']} {CMAP[c]['name']}" for c in self.g.equipped)
                                if self.g.equipped else ""),
@@ -1408,16 +1474,16 @@ class App:
             self.panel = None
             self.refresh_ui()
 
-    def do_rebirth(self):
-        gain = self.g.rebirth()
+    def do_rebirth(self, biome="plains"):
+        gain = self.g.rebirth(biome)
         if gain:
             self.flash.clear()
             self.after_change(rebuild=True)
             self.save()
-            pct = self.g.stars_total * self.g.star_bonus() * 100
+            b = self.g.biome_data()
             chests = Game.chests_for_rebirth(gain)
             self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐  +{chests} 🎁"
-                       f"   (bonus total +{fmt(pct)} %)", 6000, STAR)
+                       f"   ·   {b['icon']} {b['name']}", 6000, STAR)
 
     def do_transcend(self):
         g = self.g

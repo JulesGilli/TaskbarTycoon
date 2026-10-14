@@ -6,12 +6,12 @@ tant qu'il n'est pas débloqué. Les conditions sont vérifiées après chaque a
 import time
 
 from .cards import CARDS, CMAP
-from .content import BMAP, BUILDINGS, EVOLUTIONS, FORMS, PMAP
+from .content import BIOMES, BMAP, BUILDINGS, EVOLUTIONS, FORMS, PMAP
 from .util import fmt
 
 ACH_BONUS = 0.02
 
-CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Évolutions", "Voisinage", "Renaissance",
+CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Évolutions", "Voisinage", "Renaissance", "Biomes",
               "Transcendance", "Boutiques", "Clics", "Pièces", "Cartes", "Temps", "Secrets"]
 
 BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
@@ -129,6 +129,19 @@ _add("Renaissance", "✨", "stars_1k", "Constellation", "Gagner 1K étoiles", la
 _add("Renaissance", "✨", "stars_1m", "Galaxie", "Gagner 1M étoiles", lambda g: _stars_ever(g, 1e6))
 _add("Renaissance", "⚡", "fast_rebirth", "Course contre la montre", "Renaître après moins de 10 min de partie",
      lambda g: g.stats["fastest_rebirth"] is not None and g.stats["fastest_rebirth"] < 600)
+
+# Biomes
+_EARTH_BIOMES = [b["id"] for b in BIOMES if b["id"] != "plains" and not b.get("transcend")]
+_add("Biomes", "🧭", "biome_1", "Dépaysement", "Jouer une partie hors de la Plaine",
+     lambda g: len(g.biomes_seen) >= 1)
+_add("Biomes", "🧭", "biome_4", "Explorateur", "Jouer dans 4 biomes différents",
+     lambda g: len(g.biomes_seen) >= 4)
+_add("Biomes", "🌍", "biome_all", "Globe-trotter", f"Jouer dans les {len(_EARTH_BIOMES)} biomes terrestres",
+     lambda g: set(_EARTH_BIOMES) <= set(g.biomes_seen))
+_add("Biomes", "🌌", "biome_rift", "Au bord du vide", "Jouer dans la Faille cosmique",
+     lambda g: "rift" in g.biomes_seen)
+_add("Biomes", "🏝", "archipelago_full", "Île paradisiaque", "Remplir les 10 cases de l'Archipel",
+     lambda g: g.biome == "archipelago" and len(g.slots) >= 10 and all(g.slots))
 
 # Transcendance
 _add("Transcendance", "🌌", "transcend_1", "Au-delà", "Transcender une fois",

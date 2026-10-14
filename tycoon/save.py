@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 
-SAVE_VERSION = 6
+SAVE_VERSION = 7
 
 
 def save_dir():
@@ -65,7 +65,15 @@ def _v5_to_v6(d):
     return d
 
 
-MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6}
+def _v6_to_v7(d):
+    """v7 : biomes de renaissance (la partie en cours continue en Plaine)."""
+    d.setdefault("biome", "plains")
+    d.setdefault("biome_offers", [])
+    d.setdefault("biomes_seen", [])
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7}
 
 
 def migrate(d):

@@ -110,8 +110,45 @@ RELICS = [
          base=1, growth=2, max=4),
     dict(id="warp",     icon="⏳", name="Distorsion",         desc="+4 h de gains hors-ligne max",
          base=1, growth=2, max=4),
+    dict(id="atlas",    icon="🧭", name="Cartographe",        desc="+1 choix de biome à la renaissance",
+         base=2, growth=2, max=2),
 ]
 RMAP = {r["id"]: r for r in RELICS}
+
+# --- Biomes -----------------------------------------------------------------
+# À chaque renaissance, on choisit le biome de la partie suivante parmi BIOME_CHOICES tirés au
+# hasard (+ la Plaine, toujours proposée). Effets possibles :
+#   boost {famille: x}  ("_base" = familles non cosmiques sans valeur propre)
+#   income x · adjacency x (effets de voisinage) · cost x (constructions et améliorations)
+#   slots_cap n · offline False · milestone_shift n (paliers x2 atteints n niveaux plus tôt)
+#   coin_rate x · jackpot x · stars x · rules {(reçoit, voisin): (bonus, nom)}
+#   transcend n : n'apparaît qu'après n transcendances
+BIOME_CHOICES = 3
+BIOMES = [
+    dict(id="plains", icon="🌿", name="Plaine tempérée", color=None, desc=["Aucun effet"]),
+    dict(id="desert", icon="🏜", name="Désert", color="#c9a227",
+         desc=["Mines x2", "Fermes et Scieries −50 %"],
+         boost={"mine": 2.0, "farm": 0.5, "saw": 0.5}),
+    dict(id="archipelago", icon="🏝", name="Archipel", color="#2f9fb5",
+         desc=["Effets de voisinage x2", "10 cases maximum"], adjacency=2.0, slots_cap=10),
+    dict(id="metropolis", icon="🏙", name="Métropole", color="#8a8aa0",
+         desc=["Constructions et améliorations −30 %", "Aucun gain hors-ligne"], cost=0.7, offline=False),
+    dict(id="forest", icon="🌲", name="Forêt ancienne", color="#3f7f3a",
+         desc=["Scieries x3", "Paliers x2 atteints 5 niveaux plus tôt", "Usines −30 %"],
+         boost={"saw": 3.0, "factory": 0.7}, milestone_shift=5),
+    dict(id="volcano", icon="🌋", name="Volcan", color="#c0392b",
+         desc=["Mines, Usines et Forges x1.5", "Pollution sur les Fermes : −60 %"],
+         boost={"mine": 1.5, "factory": 1.5, "star": 1.5}, rules={("farm", "factory"): (-0.60, "Cendres")}),
+    dict(id="gold_coast", icon="🏖", name="Côte d'or", color="#e0b030",
+         desc=["Pièces dorées 2x plus fréquentes", "Jackpots +50 %", "Revenus −10 %"],
+         coin_rate=2.0, jackpot=1.5, income=0.9),
+    dict(id="tundra", icon="❄", name="Toundra", color="#9fc5e8",
+         desc=["+50 % d'étoiles à la renaissance", "Revenus −25 %"], stars=1.5, income=0.75),
+    dict(id="rift", icon="🌌", name="Faille cosmique", color="#7b4fd6", transcend=1,
+         desc=["Bâtiments cosmiques x3", "Autres bâtiments −20 %"],
+         boost={"hole": 3.0, "nebula": 3.0, "multi": 3.0, "_base": 0.8}),
+]
+BIOME_MAP = {b["id"]: b for b in BIOMES}
 
 BASE_SLOTS = 5
 MAX_SLOTS = 16                # sans le bonus Horizon

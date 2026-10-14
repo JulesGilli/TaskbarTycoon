@@ -679,6 +679,117 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(d["forms_seen"], [])
 
 
+def in_biome(g, bid):
+    g.biome = bid
+    return g
+
+
+class BiomeTests(unittest.TestCase):
+    def test_offers_are_rolled_once_per_run(self):
+        g = Game()
+        g.rng = random.Random(2)
+        offers = g.ensure_biome_offers()
+        self.assertEqual(len(offers), 3)
+        self.assertNotIn("plains", offers)
+        self.assertNotIn("rift", offers)               # pas avant une transcendance
+        self.assertEqual(g.ensure_biome_offers(), offers)
+        g.relic_perks["atlas"] = 2
+        self.assertEqual(len(g.roll_biome_offers()), 5)
+
+    def test_rebirth_into_an_offered_biome(self):
+        g = Game()
+        g.rng = random.Random(4)
+        offers = g.ensure_biome_offers()
+        g.earn(1e7)
+        g.rebirth(offers[0])
+        self.assertEqual(g.biome, offers[0])
+        self.assertEqual(g.biomes_seen, [offers[0]])
+        self.assertEqual(g.biome_offers, [])           # nouveau tirage pour la partie suivante
+        self.assertIn("biome_1", g.achievements)
+
+    def test_biome_not_offered_falls_back_to_plains(self):
+        g = Game()
+        g.biome_offers = ["desert", "forest", "tundra"]
+        g.earn(1e7)
+        g.rebirth("archipelago")
+        self.assertEqual(g.biome, "plains")
+
+    def test_desert_boosts_and_penalties(self):
+        farm, mine = row("farm").income(), row("mine").income()
+        self.assertAlmostEqual(in_biome(row("farm"), "desert").income(), farm * 0.5)
+        self.assertAlmostEqual(in_biome(row("mine"), "desert").income(), mine * 2)
+
+    def test_archipelago_doubles_neighbours_and_caps_slots(self):
+        g = in_biome(row("farm", "saw"), "archipelago")
+        self.assertEqual(g.adjacency(0), [("Village", 0.80)])
+        self.assertEqual(g.max_slots(), 10)
+        g = Game()
+        g.perks["land"] = 6
+        g.biome_offers = ["archipelago"]
+        g.earn(1e7)
+        g.rebirth("archipelago")
+        self.assertEqual(len(g.slots), 10)              # 11 cases prévues, plafonnées à 10
+        g.money = 1e30
+        self.assertFalse(g.buy_slot())
+
+    def test_metropolis_costs_and_offline(self):
+        g = row("farm")
+        cost_b, cost_u = g.build_cost("farm"), g.upgrade_cost(g.slots[0])
+        in_biome(g, "metropolis")
+        self.assertAlmostEqual(g.build_cost("farm"), cost_b * 0.7)
+        self.assertAlmostEqual(g.upgrade_cost(g.slots[0]), cost_u * 0.7)
+        self.assertEqual(g.offline(3600)[0], 0)
+
+    def test_forest_moves_milestones(self):
+        g = in_biome(row(("saw")), "forest")
+        self.assertEqual(g.next_milestone(1), 5)
+        self.assertEqual(g.milestone_mult(20), 4)       # paliers 5 et 20
+        self.assertEqual(Game().milestone_mult(20), 2)
+
+    def test_volcano_rule_and_tundra_stars(self):
+        g = in_biome(row("farm", "factory"), "volcano")
+        self.assertEqual(g.adjacency(0), [("Cendres", -0.60)])
+        g = with_card(g, "filter")                     # une carte passe avant le biome
+        self.assertEqual(g.adjacency(0), [])
+        g = Game()
+        g.run_earned = STAR_UNIT_FOR_TESTS * 100 ** 2
+        in_biome(g, "tundra")
+        self.assertEqual(g.stars_gain(), 150)
+        g.run_earned = g.next_star_at() + 1
+        self.assertEqual(g.stars_gain(), 151)
+
+    def test_gold_coast_coins(self):
+        g = Game()
+        g.rng = random.Random(9)
+        plain = g.next_coin_delay()
+        g.rng = random.Random(9)
+        in_biome(g, "gold_coast")
+        self.assertAlmostEqual(g.next_coin_delay(), plain / 2)
+
+    def test_rift_after_transcendence(self):
+        g = Game()
+        g.transcendences = 1
+        self.assertIn("rift", g.available_biomes())
+        hole, farm = row("hole"), row("farm")
+        self.assertAlmostEqual(in_biome(row("hole"), "rift").income(), hole.income() * 3)
+        self.assertAlmostEqual(in_biome(row("farm"), "rift").income(), farm.income() * 0.8)
+
+    def test_transcend_returns_to_plains(self):
+        g = in_biome(Game(), "desert")
+        g.stars_total = 1_000_000
+        g.transcend()
+        self.assertEqual(g.biome, "plains")
+
+    def test_biome_saved_and_migrated(self):
+        g = in_biome(Game(), "forest")
+        g.biome_offers, g.biomes_seen = ["desert", "tundra", "volcano"], ["forest"]
+        h = g.clone()
+        self.assertEqual((h.biome, h.biome_offers, h.biomes_seen), ("forest", ["desert", "tundra", "volcano"],
+                                                                     ["forest"]))
+        d = savefile.migrate(dict(V1_SAVE, version=6))
+        self.assertEqual((d["biome"], d["biome_offers"], d["biomes_seen"]), ("plains", [], []))
+
+
 class TranscendTests(unittest.TestCase):
     def test_relic_gain_uses_fourth_root(self):
         g = Game()

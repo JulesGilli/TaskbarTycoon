@@ -157,10 +157,21 @@ en relique, événement « coffre doré » rare.
 
 ## Phase 3 — Méta-progression
 
-### 3.1 Biomes de renaissance
-À chaque renaissance, choisir 1 biome parmi 3 tirés au hasard : **Désert** (Fermes −50 %, Mines +100 %),
-**Archipel** (10 cases, voisinage x2), **Métropole** (bâtiments −30 %, pas de hors-ligne),
-**Forêt ancienne** (Scieries x3, paliers 5 niveaux plus tôt). Les biomes peuvent aussi modifier `PAIR_RULES`.
+### ✅ 3.1 Biomes de renaissance (faits)
+À chaque renaissance, on choisit le biome de la partie suivante parmi **3 tirés au hasard**
+(+1 par niveau de la relique 🧭 **Cartographe**, max 2) ou la 🌿 **Plaine** (aucun effet), toujours proposée.
+Le tirage est fait une seule fois par partie (rouvrir le panneau ne relance pas les dés).
+- 🏜 **Désert** : Mines x2, Fermes et Scieries −50 %
+- 🏝 **Archipel** : effets de voisinage x2, 10 cases max
+- 🏙 **Métropole** : constructions et améliorations −30 %, aucun gain hors-ligne
+- 🌲 **Forêt ancienne** : Scieries x3, paliers x2 5 niveaux plus tôt, Usines −30 %
+- 🌋 **Volcan** : Mines, Usines et Forges x1.5, Pollution −60 % (« Cendres »)
+- 🏖 **Côte d'or** : pièces dorées 2x plus fréquentes, Jackpots +50 %, revenus −10 %
+- ❄ **Toundra** : +50 % d'étoiles à la renaissance, revenus −25 %
+- 🌌 **Faille cosmique** (après 1 transcendance) : bâtiments cosmiques x3, autres −20 %
+- Une transcendance repart en Plaine. Bordure de la barre à la couleur du biome, biome affiché dans
+  l'onglet Renaissance, l'infobulle de l'argent, celle des bâtiments et le guide.
+- 5 succès « Biomes ». Sauvegarde v7. Ajouter un biome = une entrée dans `BIOMES` (`content.py`).
 
 ### 3.2 Défis
 Parties à contraintes récompensées une fois : « Minimaliste » (1M avec 5 cases), « Monoculture »,
@@ -187,7 +198,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 2. ~~Phase 0.5 : Transcendance~~ ✅
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
-5. ~~Évolutions~~ ✅ · **Biomes**, automatisation
+5. ~~Évolutions~~ ✅ · ~~Biomes~~ ✅ · **Automatisation**
 6. Défis, confort
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`
