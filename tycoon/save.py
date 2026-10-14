@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 
-SAVE_VERSION = 3
+SAVE_VERSION = 4
 
 
 def save_dir():
@@ -41,7 +41,14 @@ def _v2_to_v3(d):
     return d
 
 
-MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3}
+def _v3_to_v4(d):
+    """v4 : succès (débloqués rétroactivement au premier lancement)."""
+    d.setdefault("achievements", {})
+    d.setdefault("stats", {}).setdefault("best_sold_level", 0)
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
 
 
 def migrate(d):

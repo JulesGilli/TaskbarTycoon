@@ -1,7 +1,10 @@
 """Logique du jeu, sans aucune dépendance à l'interface."""
+import json
 import math
+import time
 from collections import defaultdict
 
+from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
 from .content import (AURAS, BASE_SLOTS, BMAP, COPY_RULES, MAX_SLOTS, MILESTONES, OFFLINE_CAP,
                       PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE, SAME_TYPE_BONUS,
                       STAR_BONUS, STAR_UNIT, TRANSCEND_MIN)
@@ -22,12 +25,13 @@ STAT_DEFAULTS = dict(
     fastest_rebirth=None,   # partie la plus courte avant une renaissance (s)
     max_level=0,            # plus haut niveau atteint par un bâtiment
     rebirths_total=0,       # renaissances de toutes les transcendances
+    best_sold_level=0,      # plus haut niveau d'un bâtiment vendu
 )
 
 # Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
 #   build(i, bid)  upgrade(i, levels)  sell(i, bid, value)  swap(i, j)  slot(count)
 #   click(value)   rebirth(gain)       perk(pid, level)     offline(gain, seconds)
-#   transcend(gain, stars)              relic(rid, level)
+#   transcend(gain, stars)              relic(rid, level)   achievement(aid)
 
 
 class Game:
@@ -35,6 +39,7 @@ class Game:
         self._listeners = defaultdict(list)
         self._reset_state()
         self._register_stats()
+        self._register_achievements()
 
     def _reset_state(self):
         self.money = 10.0
@@ -49,11 +54,23 @@ class Game:
         self.relics_total = 0       # reliques gagnées depuis toujours (donnent le bonus)
         self.relic_perks = {}
         self.transcendences = 0
+        self.achievements = {}      # id -> date de déblocage (timestamp)
+        self._ach_clock = 0.0
         self.stats = dict(STAT_DEFAULTS)
 
     def wipe(self):
         """Efface toute la progression mais garde les écouteurs branchés."""
         self._reset_state()
+
+    def clone(self):
+        """Copie indépendante de l'état, sans les écouteurs externes (pour simuler un coup)."""
+        g = Game()
+        g.from_dict(json.loads(json.dumps(self.to_dict())))
+        return g
+
+    def __deepcopy__(self, memo):
+        # Un deepcopy naïf garderait des écouteurs qui modifient le jeu d'origine.
+        return self.clone()
 
     # ----- événements -----
     def on(self, event, fn):
@@ -78,12 +95,45 @@ class Game:
 
         self.on("build", lambda g, **d: self._inc("buildings_built"))
         self.on("upgrade", on_upgrade)
-        self.on("sell", lambda g, **d: self._inc("buildings_sold"))
+        def on_sell(g, lvl, **d):
+            self._inc("buildings_sold")
+            self.stats["best_sold_level"] = max(self.stats["best_sold_level"], lvl)
+
+        self.on("sell", on_sell)
         self.on("slot", lambda g, **d: self._inc("slots_bought"))
         self.on("click", on_click)
         self.on("perk", lambda g, **d: self._inc("perks_bought"))
         self.on("offline", lambda g, gain, seconds: self._inc("offline_earned", gain))
         self.on("rebirth", lambda g, **d: self._inc("rebirths_total"))
+
+    # ----- succès -----
+    ACH_EVENTS = ("build", "upgrade", "sell", "swap", "slot", "click", "rebirth", "perk",
+                  "offline", "transcend", "relic")
+
+    def _register_achievements(self):
+        # enregistrés après les statistiques : elles sont déjà à jour quand on vérifie
+        for ev in self.ACH_EVENTS:
+            self.on(ev, lambda g, **d: self.check_achievements())
+
+    def check_achievements(self):
+        """Débloque les succès remplis ; renvoie la liste des identifiants nouvellement obtenus."""
+        new = []
+        for a in ACHIEVEMENTS:
+            if a["id"] in self.achievements:
+                continue
+            try:
+                ok = a["cond"](self)
+            except Exception:
+                ok = False
+            if ok:
+                self.achievements[a["id"]] = time.time()
+                new.append(a["id"])
+        for aid in new:
+            self.emit("achievement", aid=aid)
+        return new
+
+    def achievement_mult(self):
+        return 1 + ACH_BONUS * len(self.achievements)
 
     # ----- calculs -----
     def perk(self, pid):
@@ -101,7 +151,8 @@ class Game:
 
     def mult(self):
         return ((1 + self.star_bonus() * self.stars_total) * (1 + 0.25 * self.perk("prod"))
-                * (1 + RELIC_BONUS * self.relics_total) * 2 ** self.relic("cosmos"))
+                * (1 + RELIC_BONUS * self.relics_total) * 2 ** self.relic("cosmos")
+                * self.achievement_mult())
 
     def max_slots(self):
         return MAX_SLOTS + self.relic("horizon")
@@ -274,6 +325,10 @@ class Game:
         self.stats["run_time"] += dt
         if inc > self.stats["best_income"]:
             self.stats["best_income"] = inc
+        self._ach_clock += dt
+        if self._ach_clock >= 1.0:
+            self._ach_clock = 0.0
+            self.check_achievements()
 
     def offline(self, elapsed):
         t = min(max(0.0, elapsed), self.offline_cap())
@@ -331,7 +386,7 @@ class Game:
             value = self.sell_value(i)
             self.money += value
             self.slots[i] = None
-            self.emit("sell", i=i, bid=s["b"], value=value)
+            self.emit("sell", i=i, bid=s["b"], value=value, lvl=s["lvl"])
 
     def swap(self, i, j):
         if 0 <= j < len(self.slots):
@@ -418,7 +473,8 @@ class Game:
                     stars=self.stars, stars_total=self.stars_total, rebirths=self.rebirths,
                     perks=self.perks, slots=self.slots, stats=self.stats,
                     relics=self.relics, relics_total=self.relics_total,
-                    relic_perks=self.relic_perks, transcendences=self.transcendences)
+                    relic_perks=self.relic_perks, transcendences=self.transcendences,
+                    achievements=self.achievements)
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -432,6 +488,7 @@ class Game:
         self.relics_total = int(d.get("relics_total", 0))
         self.relic_perks = {k: int(v) for k, v in (d.get("relic_perks") or {}).items() if k in RMAP}
         self.transcendences = int(d.get("transcendences", 0))
+        self.achievements = {k: float(v) for k, v in (d.get("achievements") or {}).items() if k in AMAP}
         slots = []
         for s in d.get("slots", [])[:self.max_slots()]:
             if isinstance(s, dict) and s.get("b") in BMAP:

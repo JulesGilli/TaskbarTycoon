@@ -47,12 +47,16 @@ le voisinage (« Pont », voisinage à distance 2), une 3ᵉ couche si un jour l
 
 ## Phase 1 — Gains rapides
 
-### 1.1 Succès 🏆 (≈ 40)
-Chaque succès débloqué donne **+2 % de revenus permanents** (jamais perdus).
-- Argent : 1K, 1M, 1B, 1T, 1Qa… · Collection : chaque type de bâtiment, 16 cases remplies
-- Niveaux : 25 / 50 / 100 / 200 · Synergie : 3, 5, 8 identiques à la suite
-- Renaissances : 1, 5, 10, 25 · Secrets : 1 000 clics, vendre un niveau 50, jouer à 3 h du matin…
-UI : onglet 🏆 dans le panneau + toast au déblocage. Se branche sur les événements existants.
+### ✅ 1.1 Succès 🏆 (fait)
+57 succès dans `tycoon/achievements.py`, 11 catégories : Fortune, Revenu, Construction, Niveaux,
+Voisinage, Renaissance, Transcendance, Boutiques, Clics, Temps et 4 Secrets.
+- Chacun : **+2 % de revenus pour toujours** (gardé après renaissance et transcendance).
+- Vérifiés après chaque action et chaque seconde ; rattrapés au premier lancement d'une vieille sauvegarde.
+- Onglet 🏆 du panneau (grille par catégorie, détail au survol, date de déblocage), pastille ✦,
+  toast au déblocage (clic → ouvre l'onglet), file d'attente de toasts.
+- Sauvegarde v4. Ajouter un succès = une ligne `_add(...)` avec sa condition.
+
+Idées : succès de défis et de biomes quand ils existeront, récompenses cosmétiques (thèmes de barre).
 
 ### 1.2 Pièce dorée 🪙
 Toutes les 3–8 min, une pièce apparaît quelques secondes sur une case. Au clic, au hasard :
@@ -153,7 +157,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 ## Ordre recommandé
 1. ~~Phase 0~~ ✅
 2. ~~Phase 0.5 : Transcendance~~ ✅
-3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · **Phase 1.1 (succès)**
+3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. Pièce dorée + Coffres de plans (la pièce sert de source de coffres)
 5. Évolutions, biomes, automatisation
 6. Défis, confort

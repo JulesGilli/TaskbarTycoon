@@ -1,0 +1,165 @@
+"""Succès 🏆 : chacun débloqué donne ACH_BONUS de revenus en plus, pour toujours.
+
+Chaque succès : id, cat, icon, name, desc, cond(game) -> bool, et secret=True pour le cacher
+tant qu'il n'est pas débloqué. Les conditions sont vérifiées après chaque action et chaque seconde.
+"""
+import time
+
+from .content import BMAP, BUILDINGS, PMAP
+from .util import fmt
+
+ACH_BONUS = 0.02
+
+CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Voisinage", "Renaissance",
+              "Transcendance", "Boutiques", "Clics", "Temps", "Secrets"]
+
+BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
+COSMIC_TYPES = [b["id"] for b in BUILDINGS if b.get("transcend")]
+
+
+# ----- aides pour les conditions -----
+def _present(g):
+    return {s["b"] for s in g.slots if s}
+
+
+def _has_pair(g, a, b):
+    sl = g.slots
+    return any(sl[i] and sl[i + 1] and {sl[i]["b"], sl[i + 1]["b"]} == {a, b} for i in range(len(sl) - 1))
+
+
+def _longest_run(g, ok):
+    best = cur = 0
+    prev = None
+    for s in g.slots:
+        if s and ok(s["b"]) and s["b"] == prev:
+            cur += 1
+        elif s and ok(s["b"]):
+            cur = 1
+        else:
+            cur = 0
+        prev = s["b"] if s else None
+        best = max(best, cur)
+    return best
+
+
+def _harmony(g):
+    built = [i for i, s in enumerate(g.slots) if s]
+    return (len(built) >= 8 and len(_present(g)) >= 4
+            and all(g.adjacency_mult(i) >= 1 for i in built))
+
+
+def _best_income(g):
+    return max(g.stats.get("best_income") or 0, g.income())
+
+
+def _stars_ever(g, n):
+    # Une transcendance remet les étoiles à zéro : l'avoir faite prouve qu'on a eu 1M étoiles.
+    return g.stars_total >= n or g.transcendences > 0
+
+
+ACHIEVEMENTS = []
+
+
+def _add(cat, icon, aid, name, desc, cond, secret=False):
+    ACHIEVEMENTS.append(dict(id=aid, cat=cat, icon=icon, name=name, desc=desc, cond=cond, secret=secret))
+
+
+# Fortune : gains totaux, toutes parties confondues
+for v, name in [(1e3, "Premier pécule"), (1e6, "Millionnaire"), (1e9, "Milliardaire"), (1e12, "Magnat"),
+                (1e15, "Empire"), (1e18, "Hégémonie"), (1e21, "Fortune galactique"),
+                (1e24, "Au-delà des chiffres"), (1e27, "Infini comptable")]:
+    _add("Fortune", "💰", f"earn_{v:.0e}", name, f"Gagner {fmt(v)} au total",
+         lambda g, v=v: g.total_earned >= v)
+
+# Revenu
+for v, name in [(100, "Ça tourne"), (1e6, "Machine à sous"), (1e12, "Flux tendu"),
+                (1e18, "Torrent"), (1e24, "Déluge")]:
+    _add("Revenu", "📈", f"income_{v:.0e}", name, f"Atteindre {fmt(v)}/s",
+         lambda g, v=v: _best_income(g) >= v)
+
+# Construction
+_add("Construction", "🏗", "build_1", "Premier coup de pioche", "Construire un bâtiment",
+     lambda g: g.stats["buildings_built"] >= 1)
+_add("Construction", "🏗", "build_50", "Bâtisseur", "Construire 50 bâtiments",
+     lambda g: g.stats["buildings_built"] >= 50)
+_add("Construction", "🏗", "build_250", "Urbaniste", "Construire 250 bâtiments",
+     lambda g: g.stats["buildings_built"] >= 250)
+_add("Construction", "🧱", "full_bar", "Barre pleine", "Remplir 16 cases ou plus",
+     lambda g: len(g.slots) >= 16 and all(g.slots))
+_add("Construction", "🏙", "all_base", "Ville complète", "Avoir les 9 bâtiments de base en même temps",
+     lambda g: set(BASE_TYPES) <= _present(g))
+_add("Construction", "🌌", "all_cosmic", "Cosmos complet", "Avoir les 3 bâtiments cosmiques en même temps",
+     lambda g: set(COSMIC_TYPES) <= _present(g))
+
+# Niveaux
+for v, name in [(10, "Premier palier"), (25, "Spécialisation"), (50, "Maîtrise"), (100, "Légende"),
+                (200, "Mythe")]:
+    _add("Niveaux", "⬆", f"level_{v}", name, f"Monter un bâtiment au niveau {v}",
+         lambda g, v=v: g.stats["max_level"] >= v)
+
+# Voisinage
+_add("Voisinage", "🤝", "pair_village", "Village", f"Poser une {BMAP['farm']['name']} à côté d'une Scierie",
+     lambda g: _has_pair(g, "farm", "saw"))
+_add("Voisinage", "🤝", "pair_industry", "Industrie", "Poser une Usine à côté d'une Mine",
+     lambda g: _has_pair(g, "factory", "mine"))
+_add("Voisinage", "🤝", "pair_supply", "Ravitaillement", "Poser une Forge stellaire à côté d'un Spatioport",
+     lambda g: _has_pair(g, "star", "port"))
+_add("Voisinage", "🎼", "conductor", "Chef d'orchestre", "Un bâtiment avec +100 % de voisinage ou plus",
+     lambda g: any(s and g.adjacency_mult(i) >= 2 for i, s in enumerate(g.slots)))
+_add("Voisinage", "☯", "harmony", "Harmonie", "8 bâtiments de 4 types ou plus, aucun gêné",
+     _harmony)
+_add("Voisinage", "⛓", "chain", "Chaîne", "6 bâtiments identiques d'affilée (qui s'entraident)",
+     lambda g: _longest_run(g, lambda b: g.neighbor_effects(b, b)[0][1] > 0) >= 6)
+
+# Renaissance
+for v, name in [(1, "Renouveau"), (5, "Habitué"), (10, "Phénix"), (25, "Éternel retour")]:
+    _add("Renaissance", "⭐", f"rebirth_{v}", name, f"Renaître {v} fois" if v > 1 else "Renaître une fois",
+         lambda g, v=v: g.stats["rebirths_total"] >= v)
+_add("Renaissance", "✨", "stars_1k", "Constellation", "Gagner 1K étoiles", lambda g: _stars_ever(g, 1e3))
+_add("Renaissance", "✨", "stars_1m", "Galaxie", "Gagner 1M étoiles", lambda g: _stars_ever(g, 1e6))
+_add("Renaissance", "⚡", "fast_rebirth", "Course contre la montre", "Renaître après moins de 10 min de partie",
+     lambda g: g.stats["fastest_rebirth"] is not None and g.stats["fastest_rebirth"] < 600)
+
+# Transcendance
+_add("Transcendance", "🌌", "transcend_1", "Au-delà", "Transcender une fois",
+     lambda g: g.transcendences >= 1)
+_add("Transcendance", "🌌", "transcend_3", "Voyageur cosmique", "Transcender 3 fois",
+     lambda g: g.transcendences >= 3)
+_add("Transcendance", "◆", "relics_10", "Reliquaire", "Gagner 10 reliques", lambda g: g.relics_total >= 10)
+_add("Transcendance", "◆", "relics_50", "Trésor des anciens", "Gagner 50 reliques",
+     lambda g: g.relics_total >= 50)
+_add("Transcendance", "📜", "relic_perk", "Premier vœu", "Acheter un bonus de relique",
+     lambda g: sum(g.relic_perks.values()) >= 1)
+
+# Boutiques
+_add("Boutiques", "🛒", "perk_max_1", "Spécialiste", "Mettre un bonus d'étoiles au maximum",
+     lambda g: any(g.perk_maxed(p) for p in PMAP))
+_add("Boutiques", "🛒", "perk_max_all", "Collectionneur",
+     "Mettre au maximum tous les bonus d'étoiles qui en ont un",
+     lambda g: all(g.perk_maxed(p) for p, d in PMAP.items() if d["max"]))
+_add("Boutiques", "⚡", "prod_20", "Productif", "Productivité niveau 20", lambda g: g.perk("prod") >= 20)
+
+# Clics
+for v, name in [(100, "Cliqueur"), (1000, "Index d'acier"), (10000, "Tendinite")]:
+    _add("Clics", "👆", f"clicks_{v}", name, f"Cliquer {fmt(v)} fois sur l'argent",
+         lambda g, v=v: g.stats["clicks"] >= v)
+
+# Temps
+for v, name in [(3600, "Pause café"), (36000, "Fidèle"), (360000, "Locataire de la barre")]:
+    _add("Temps", "⏱", f"time_{v}", name, f"Jouer {v // 3600} h (jeu ouvert)",
+         lambda g, v=v: g.stats["play_time"] >= v)
+_add("Temps", "💤", "offline", "Bonne nuit", "Revenir après des gains hors-ligne",
+     lambda g: g.stats["offline_earned"] > 0)
+
+# Secrets
+_add("Secrets", "🦉", "night_owl", "Insomniaque", "Jouer entre 3 h et 4 h du matin",
+     lambda g: time.localtime().tm_hour == 3, secret=True)
+_add("Secrets", "💔", "regrets", "Regrets", "Vendre un bâtiment niveau 50 ou plus",
+     lambda g: g.stats["best_sold_level"] >= 50, secret=True)
+_add("Secrets", "🧖", "sauna", "Sauna stellaire", "Coller 5 Forges stellaires",
+     lambda g: _longest_run(g, lambda b: b == "star") >= 5, secret=True)
+_add("Secrets", "🪙", "miser", "Radin", "Avoir 1M d'argent et une barre vide",
+     lambda g: g.money >= 1e6 and not any(g.slots), secret=True)
+
+AMAP = {a["id"]: a for a in ACHIEVEMENTS}
+assert len(AMAP) == len(ACHIEVEMENTS), "identifiants de succès en double"

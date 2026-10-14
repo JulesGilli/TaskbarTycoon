@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tycoon import save as savefile  # noqa: E402
+from tycoon.achievements import ACHIEVEMENTS, CATEGORIES  # noqa: E402
 from tycoon.content import STAR_UNIT as STAR_UNIT_FOR_TESTS  # noqa: E402
 from tycoon.game import STAT_DEFAULTS, Game  # noqa: E402
 
@@ -203,6 +204,82 @@ class NeighbourTests(unittest.TestCase):
         self.assertAlmostEqual(pv["delta"], g.income_if(1, {"b": "farm", "lvl": 1, "spent": 0}) - before)
 
 
+class AchievementTests(unittest.TestCase):
+    def test_catalogue_is_consistent(self):
+        self.assertGreaterEqual(len(ACHIEVEMENTS), 40)
+        self.assertEqual(len({a["id"] for a in ACHIEVEMENTS}), len(ACHIEVEMENTS))
+        for a in ACHIEVEMENTS:
+            self.assertIn(a["cat"], CATEGORIES)
+            self.assertIn(a["cond"](Game()), (True, False))   # aucune condition ne plante
+
+    def test_unlock_on_action_with_bonus(self):
+        g = Game()
+        seen = []
+        g.on("achievement", lambda game, aid: seen.append(aid))
+        base = g.mult()
+        g.build(0, "farm")
+        self.assertIn("build_1", g.achievements)
+        self.assertEqual(seen.count("build_1"), 1)
+        self.assertAlmostEqual(g.mult(), base * (1 + 0.02 * len(g.achievements)))
+        g.build(1, "farm")
+        self.assertEqual(seen.count("build_1"), 1)            # jamais deux fois
+
+    def test_money_checked_every_second(self):
+        g = Game()
+        g.earn(5000)
+        self.assertNotIn("earn_1e+03", g.achievements)
+        g.advance(0.5)
+        self.assertNotIn("earn_1e+03", g.achievements)
+        g.advance(0.6)
+        self.assertIn("earn_1e+03", g.achievements)
+
+    def test_secret_regrets(self):
+        g = Game()
+        g.slots[0] = {"b": "farm", "lvl": 50, "spent": 1}
+        g.sell(0)
+        self.assertIn("regrets", g.achievements)
+
+    def test_neighbour_achievements(self):
+        g = Game()
+        g.money = 1e9
+        g.build(0, "farm")
+        g.build(1, "saw")
+        self.assertIn("pair_village", g.achievements)
+
+    def test_achievements_survive_rebirth_and_transcend_but_not_wipe(self):
+        g = Game()
+        g.build(0, "farm")
+        g.earn(1e7)
+        g.rebirth()
+        g.stars_total = 1_000_000
+        g.transcend()
+        self.assertIn("build_1", g.achievements)
+        self.assertIn("transcend_1", g.achievements)
+        g.wipe()
+        self.assertEqual(g.achievements, {})
+
+    def test_old_save_unlocks_retroactively(self):
+        g = Game()
+        g.from_dict(savefile.migrate(json.loads(json.dumps(V1_SAVE))))
+        self.assertEqual(g.achievements, {})
+        new = set(g.check_achievements())
+        self.assertTrue({"earn_1e+15", "level_50", "sauna", "stars_1k", "perk_max_all",
+                         "rebirth_1"} <= new)
+        self.assertNotIn("earn_1e+18", new)
+        self.assertNotIn("transcend_1", new)
+
+    def test_deepcopy_does_not_touch_the_original(self):
+        import copy
+        g = Game()
+        g.money = 1e9
+        h = copy.deepcopy(g)
+        h.build(0, "farm")
+        self.assertEqual(g.stats["buildings_built"], 0)
+        self.assertEqual(g.achievements, {})
+        self.assertIsNone(g.slots[0])
+        self.assertEqual(h.stats["buildings_built"], 1)
+
+
 class TranscendTests(unittest.TestCase):
     def test_relic_gain_uses_fourth_root(self):
         g = Game()
@@ -314,6 +391,8 @@ class SaveTests(TempSaveDir):
         g = Game()
         g.from_dict(data)
         self.assertEqual((g.relics, g.relics_total, g.transcendences), (0, 0, 0))
+        self.assertEqual(g.achievements, {})
+        self.assertEqual(data["stats"]["best_sold_level"], 0)
         self.assertEqual((g.stars, g.stars_total, g.rebirths), (3406, 15078, 2))
         self.assertEqual(g.perks["prod"], 13)
         self.assertEqual(len(g.slots), 7)

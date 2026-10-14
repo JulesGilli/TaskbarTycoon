@@ -9,6 +9,7 @@ from tkinter import messagebox
 from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
+from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
 from .content import (AURAS, BMAP, BUILDINGS, COPY_RULES, PAIR_RULES, PERKS, PMAP, RELIC_BONUS,
                       RELICS, RMAP, SAME_TYPE, SAME_TYPE_BONUS, STAR_UNIT, TRANSCEND_MIN)
 from .game import Game
@@ -50,7 +51,8 @@ def rrect(c, x1, y1, x2, y2, r, **kw):
 
 
 class RebirthPanel:
-    TABS = (("rebirth", "⭐ Renaissance", STAR), ("transcend", "🌌 Transcendance", VIOLET))
+    TABS = (("rebirth", "⭐ Renaissance", STAR), ("transcend", "🌌 Transcendance", VIOLET),
+            ("ach", "🏆 Succès", GOLD))
 
     def __init__(self, app, tab="rebirth"):
         self.app = app
@@ -67,8 +69,8 @@ class RebirthPanel:
         head.pack(fill="x")
         self.tab_lbls = {}
         for key, text, _ in self.TABS:
-            lbl = tk.Label(head, text=text, font=f(17, True), bg=BG, cursor="hand2")
-            lbl.pack(side="left", padx=(0, round(16 * s)))
+            lbl = tk.Label(head, text=text, font=f(15, True), bg=BG, cursor="hand2")
+            lbl.pack(side="left", padx=(0, round(14 * s)))
             lbl.bind("<Button-1>", lambda e, k=key: self.show(k))
             self.tab_lbls[key] = lbl
         close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
@@ -77,9 +79,10 @@ class RebirthPanel:
 
         host = tk.Frame(body, bg=BG)
         host.pack(fill="x")
-        self.pages = {"rebirth": tk.Frame(host, bg=BG), "transcend": tk.Frame(host, bg=BG)}
+        self.pages = {k: tk.Frame(host, bg=BG) for k, _, _ in self.TABS}
         self._build_rebirth(self.pages["rebirth"])
         self._build_transcend(self.pages["transcend"])
+        self._build_achievements(self.pages["ach"])
 
         self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
         self.stats.pack(anchor="w", pady=(round(10 * s), 0))
@@ -131,6 +134,47 @@ class RebirthPanel:
         self.tb.config(command=lambda: self.click("transcend"))
         self.relic_note, self.relic_rows = self._shop(page, "Boutique de reliques", RELICS, self.buy_relic)
 
+    def _build_achievements(self, page):
+        s, f = self.s, self.f
+        self.ach_head = tk.Label(page, font=f(13), fg=FG, bg=BG, justify="left", anchor="w")
+        self.ach_head.pack(fill="x", pady=(round(8 * s), round(6 * s)))
+        grid = tk.Frame(page, bg=BG)
+        grid.pack(fill="x")
+        self.ach_tiles = {}
+        for r, cat in enumerate(CATEGORIES):
+            tk.Label(grid, text=cat, font=f(11), fg=MUTED, bg=BG, anchor="w") \
+                .grid(row=r, column=0, sticky="w", padx=(0, round(10 * s)))
+            col = 1
+            for a in ACHIEVEMENTS:
+                if a["cat"] != cat:
+                    continue
+                tile = tk.Label(grid, font=(EMOJI, -round(15 * s)), width=2, bd=0)
+                tile.grid(row=r, column=col, padx=round(2 * s), pady=round(2 * s))
+                tile.bind("<Enter>", lambda e, aid=a["id"]: self.ach_detail(aid))
+                tile.bind("<Leave>", lambda e: self.ach_detail(None))
+                self.ach_tiles[a["id"]] = tile
+                col += 1
+        self.ach_info = tk.Label(page, font=f(12), fg=FG, bg=BG2, justify="left", anchor="w",
+                                 padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s))
+        self.ach_info.pack(fill="x", pady=(round(8 * s), 0))
+        self.ach_detail(None)
+
+    def ach_detail(self, aid):
+        g = self.app.g
+        if aid is None:
+            text = "Survole une icône pour voir le succès."
+        else:
+            a = AMAP[aid]
+            got = g.achievements.get(aid)
+            if got:
+                when = time.strftime("%d/%m/%Y à %H:%M", time.localtime(got))
+                text = f"🏆 {a['name']} — {a['desc']}\nDébloqué le {when}"
+            elif a["secret"]:
+                text = "❔ Succès secret — à toi de le découvrir"
+            else:
+                text = f"🔒 {a['name']} — {a['desc']}"
+        self.ach_info.config(text=text)
+
     # ----- actions -----
     def show(self, tab):
         if tab == self.tab:
@@ -139,6 +183,8 @@ class RebirthPanel:
             page.pack_forget()
         self.pages[tab].pack(fill="x")
         self.tab = tab
+        if tab == "ach":
+            self.app.ach_unseen = 0
         self.refresh()
 
     @staticmethod
@@ -184,14 +230,15 @@ class RebirthPanel:
 
     def refresh(self):
         g = self.app.g
+        ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
+                 "ach": self.app.ach_unseen > 0}
         for key, text, color in self.TABS:
-            ready = (g.stars_gain() if key == "rebirth" else g.relics_gain()) >= 1
-            self.tab_lbls[key].config(text=text + ("  ✦" if ready and key != self.tab else ""),
+            self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
                                       fg=color if key == self.tab else MUTED)
-        if self.tab == "rebirth":
-            self.refresh_rebirth(g)
-        else:
-            self.refresh_transcend(g)
+        if self.tab == "ach":
+            self.app.ach_unseen = 0
+        {"rebirth": self.refresh_rebirth, "transcend": self.refresh_transcend,
+         "ach": self.refresh_achievements}[self.tab](g)
         st = g.stats
         fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
         self.stats.config(text=(
@@ -201,8 +248,22 @@ class RebirthPanel:
             f"Meilleur revenu : {fmt(st['best_income'])}/s   ·   renaissance la plus rapide : {fastest}\n"
             f"Renaissances (toutes) : {st['rebirths_total']}   ·   transcendances : {g.transcendences}\n"
             f"Bâtiments construits : {st['buildings_built']}   ·   niveau max : {st['max_level']}"
-            f"   ·   clics : {st['clicks']}"))
+            f"   ·   clics : {st['clicks']}\n"
+            f"Succès : {len(g.achievements)}/{len(ACHIEVEMENTS)}"
+            f"   ·   bonus +{(g.achievement_mult() - 1) * 100:.0f} %"))
         self.app.place_popup(self.win, self.app.star_c)
+
+    def refresh_achievements(self, g):
+        n = len(g.achievements)
+        self.ach_head.config(text=f"{n} / {len(ACHIEVEMENTS)} succès débloqués\n"
+                                  f"Chaque succès : +{ACH_BONUS * 100:g} % de revenus, pour toujours "
+                                  f"(total +{(g.achievement_mult() - 1) * 100:.0f} %)")
+        for aid, tile in self.ach_tiles.items():
+            a = AMAP[aid]
+            if aid in g.achievements:
+                tile.config(text=a["icon"], bg="#4a3d12", fg=GOLD)
+            else:
+                tile.config(text="❔" if a["secret"] else a["icon"], bg=BG2, fg="#55556a")
 
     def refresh_rebirth(self, g):
         gain = g.stars_gain()
@@ -259,6 +320,10 @@ class RebirthPanel:
 class App:
     def __init__(self):
         self.g = Game()
+        self.ach_pending = []           # succès débloqués pas encore annoncés
+        self.ach_unseen = 0             # pastille ✦ sur l'onglet Succès
+        self.ach_announce_at = time.time() + 1.5   # laisse passer le toast hors-ligne d'abord
+        self.g.on("achievement", self.on_achievement)
         self.saved_pos = None
         last_seen = self.load()
 
@@ -281,6 +346,7 @@ class App:
         self.panel = None
         self.guide = None
         self.toast_win = None
+        self.toast_queue = []
         self.pulse = False
         self.drag = None
         self.slot_canvases = []
@@ -295,6 +361,7 @@ class App:
             if gain >= 1 and t >= 60:
                 self.root.after(600, lambda: self.toast(
                     f"💤  Pendant ton absence ({fmt_time(t)}) :  +{fmt(gain)}", 7000, GOLD))
+        self.g.check_achievements()     # rattrape les succès déjà mérités (anciennes sauvegardes)
 
         self.t_last = time.time()
         self.tick()
@@ -549,6 +616,7 @@ class App:
             self.tip_update()
         if self.panel:
             self.panel.refresh()
+        self.announce_achievements()
 
     # ----- infobulles -----
     def bind_tip(self, widget, src, anchor=None):
@@ -642,23 +710,53 @@ class App:
         return "\n".join(lines)
 
     # ----- toast -----
-    def toast(self, text, ms=4000, color=FG):
-        if self.toast_win:
-            self.toast_win.destroy()
+    def toast(self, text, ms=4000, color=FG, on_click=None):
+        if self.toast_win:      # un toast à la fois : les suivants attendent leur tour
+            self.toast_queue.append((text, ms, color, on_click))
+            return
         t = self.toast_win = tk.Toplevel(self.root)
         t.overrideredirect(True)
         t.attributes("-topmost", True)
         t.configure(bg=BORDER)
         tk.Label(t, text=text, bg=BG2, fg=color, font=(UIB, -round(14 * self.scale)),
-                 padx=round(12 * self.scale), pady=round(7 * self.scale)).pack(padx=1, pady=1)
+                 padx=round(12 * self.scale), pady=round(7 * self.scale),
+                 cursor="hand2" if on_click else "").pack(padx=1, pady=1)
         self.place_popup(t, self.money_lbl)
 
         def kill(win=t):
-            if self.toast_win is win:
-                self.toast_win = None
+            if self.toast_win is not win:
+                return
+            self.toast_win = None
             win.destroy()
+            if self.toast_queue:
+                nxt = self.toast_queue.pop(0)
+                self.root.after(200, lambda: self.toast(*nxt))
+
+        def click(e):
+            kill()
+            if on_click:
+                on_click()
         t.after(ms, kill)
-        t.bind("<Button-1>", lambda e: kill())
+        t.bind("<Button-1>", click)
+        for w in t.winfo_children():
+            w.bind("<Button-1>", click)
+
+    # ----- succès -----
+    def on_achievement(self, g, aid):
+        self.ach_pending.append(aid)
+        self.ach_unseen += 1
+
+    def announce_achievements(self):
+        if not self.ach_pending or time.time() < self.ach_announce_at:
+            return
+        ids, self.ach_pending = self.ach_pending, []
+        bonus = len(ids) * ACH_BONUS * 100
+        if len(ids) == 1:
+            text = f"🏆  Succès : {AMAP[ids[0]]['name']}   (+{bonus:g} % de revenus)"
+        else:
+            names = ", ".join(AMAP[a]["name"] for a in ids[:3]) + ("…" if len(ids) > 3 else "")
+            text = f"🏆  {len(ids)} succès débloqués !  (+{bonus:g} %)   {names}"
+        self.toast(text, 6000, GOLD, on_click=lambda: self.open_panel("ach"))
 
     # ----- menus -----
     def new_menu(self):
@@ -818,8 +916,14 @@ class App:
         if self.panel:
             self.close_panel()
         else:
+            self.open_panel("rebirth")
+
+    def open_panel(self, tab):
+        if self.panel:
+            self.panel.show(tab)
+        else:
             self.tip_hide()
-            self.panel = RebirthPanel(self)
+            self.panel = RebirthPanel(self, tab)
             set_topmost(self.panel.win)
         self.refresh_ui()
 
