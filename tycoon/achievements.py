@@ -6,13 +6,15 @@ tant qu'il n'est pas débloqué. Les conditions sont vérifiées après chaque a
 import time
 
 from .cards import CARDS, CMAP
+from .challenges import CHALLENGES
 from .content import BIOMES, BMAP, BUILDINGS, EVOLUTIONS, FORMS, PMAP
 from .util import fmt
 
 ACH_BONUS = 0.02
 
 CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Évolutions", "Voisinage", "Renaissance", "Biomes",
-              "Transcendance", "Boutiques", "Automatisation", "Clics", "Pièces", "Cartes", "Temps", "Secrets"]
+              "Transcendance", "Boutiques", "Automatisation", "Défis", "Clics", "Pièces", "Cartes", "Temps",
+              "Secrets"]
 
 BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
 COSMIC_TYPES = [b["id"] for b in BUILDINGS if b.get("transcend")]
@@ -174,6 +176,12 @@ _add("Automatisation", "📋", "architect_100", "Copier-coller", "100 bâtiments
      lambda g: g.stats["auto_builds"] >= 100)
 _add("Automatisation", "🧮", "accountant_1", "Pilote automatique", "Laisser le Comptable renaître pour toi",
      lambda g: g.stats["auto_rebirths"] >= 1)
+
+# Défis
+_add("Défis", "⚔", "challenge_1", "Gladiateur", "Réussir un défi", lambda g: len(g.challenges_done) >= 1)
+_add("Défis", "⚔", "challenge_4", "Champion", "Réussir 4 défis", lambda g: len(g.challenges_done) >= 4)
+_add("Défis", "👑", "challenge_all", "Invaincu", f"Réussir les {len(CHALLENGES)} défis",
+     lambda g: len(g.challenges_done) >= len(CHALLENGES))
 
 # Clics
 for v, name in [(100, "Cliqueur"), (1000, "Index d'acier"), (10000, "Tendinite")]:

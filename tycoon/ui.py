@@ -12,6 +12,7 @@ from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, tas
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
 from .cards import (CARD_SLOTS, CARDS, CHESTS_PER_TRANSCEND, CMAP, LEVEL_COPIES, PITY, RARITIES,
                     RARITY_ORDER, describe)
+from .challenges import CHALLENGES, CHMAP
 from .content import (ACCOUNTANT_RATIOS, BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS,
                       FRENZY_MULT, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME,
                       TRANSCEND_MIN)
@@ -54,8 +55,8 @@ def rrect(c, x1, y1, x2, y2, r, **kw):
 
 
 class RebirthPanel:
-    TABS = (("rebirth", "⭐ Renaissance", STAR), ("transcend", "🌌 Transcendance", VIOLET),
-            ("ach", "🏆 Succès", GOLD), ("cards", "🎴 Cartes", "#ffb340"))
+    TABS = (("rebirth", "⭐ Étoiles", STAR), ("transcend", "🌌 Reliques", VIOLET),
+            ("ach", "🏆 Succès", GOLD), ("cards", "🎴 Cartes", "#ffb340"), ("chal", "⚔ Défis", "#ff6b6b"))
 
     def __init__(self, app, tab="rebirth"):
         self.app = app
@@ -87,6 +88,7 @@ class RebirthPanel:
         self._build_transcend(self.pages["transcend"])
         self._build_achievements(self.pages["ach"])
         self._build_cards(self.pages["cards"])
+        self._build_challenges(self.pages["chal"])
 
         self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
         self.stats.pack(anchor="w", pady=(round(10 * s), 0))
@@ -401,6 +403,81 @@ class RebirthPanel:
         else:
             self.style(self.btn_craft, f"Fabriquer — {cost} 🔹", g.fragments >= cost, ACCENT)
 
+    # ----- onglet Défis -----
+    def _build_challenges(self, page):
+        s, f = self.s, self.f
+        tk.Label(page, text="Pendant un défi, tu repars comme au premier jour : étoiles, reliques, succès,\n"
+                            "cartes et bonus d'étoiles sont suspendus. Lancer un défi relance la partie\n"
+                            "(tes étoiles en attente sont gagnées). Réussir = récompense définitive.",
+                 font=f(11), fg=MUTED, bg=BG, justify="left").pack(anchor="w", pady=(round(8 * s), round(6 * s)))
+        self.chal_active = tk.Frame(page, bg="#3a1f22", highlightthickness=1, highlightbackground=RED)
+        self.chal_active_lbl = tk.Label(self.chal_active, font=f(12), fg=FG, bg="#3a1f22", justify="left",
+                                        anchor="w", padx=round(8 * s), pady=round(5 * s))
+        self.chal_active_lbl.pack(side="left", fill="x", expand=True)
+        self.btn_abandon = tk.Button(self.chal_active, font=f(12, True), relief="flat", bd=0, cursor="hand2",
+                                     width=11, command=lambda: self.click_challenge(None))
+        self.btn_abandon.pack(side="right", padx=round(6 * s), pady=round(6 * s))
+        self.chal_list = tk.Frame(page, bg=BG)
+        self.chal_list.pack(fill="x")
+        self.chal_list.columnconfigure(1, weight=1)
+        self.chal_rows = {}
+        for r, c in enumerate(CHALLENGES):
+            tk.Label(self.chal_list, text=c["icon"], font=(EMOJI, -round(20 * s)), fg=FG, bg=BG) \
+                .grid(row=r, column=0, padx=(0, round(10 * s)), pady=round(3 * s), sticky="n")
+            txt = tk.Frame(self.chal_list, bg=BG)
+            txt.grid(row=r, column=1, sticky="w")
+            name = tk.Label(txt, text=c["name"], font=f(13, True), fg=FG, bg=BG)
+            name.pack(anchor="w")
+            tk.Label(txt, text=f"{c['rule']}  ·  objectif : {c['goal_text']}", font=f(11), fg=MUTED,
+                     bg=BG).pack(anchor="w")
+            tk.Label(txt, text=f"Récompense : {c['reward']}", font=f(11), fg=GOLD, bg=BG).pack(anchor="w")
+            btn = tk.Button(self.chal_list, font=f(12, True), relief="flat", bd=0, cursor="hand2", width=11,
+                            command=lambda cid=c["id"]: self.click_challenge(cid))
+            btn.grid(row=r, column=2, padx=(round(8 * s), 0))
+            self.chal_rows[c["id"]] = (name, btn)
+        self.chal_confirm = (None, 0.0)
+
+    def click_challenge(self, cid):
+        """cid=None : abandonner le défi en cours. Double clic pour confirmer dans les deux cas."""
+        g = self.app.g
+        key = cid or "abandon"
+        if self.chal_confirm[0] == key and time.time() < self.chal_confirm[1]:
+            self.chal_confirm = (None, 0.0)
+            if cid is None:
+                g.abandon_challenge()
+            else:
+                g.start_challenge(cid)
+            self.app.after_change(rebuild=True)
+            self.app.save()
+        else:
+            self.chal_confirm = (key, time.time() + 3)
+        self.refresh()
+
+    def refresh_challenges(self, g):
+        confirming = self.chal_confirm[0] if time.time() < self.chal_confirm[1] else None
+        if g.challenge:
+            c = CHMAP[g.challenge["id"]]
+            t = g.challenge["time"]
+            limit = f" / {fmt_time(c['time_limit'])}" if c.get("time_limit") else ""
+            self.chal_active_lbl.config(text=f"⚔ En cours : {c['icon']} {c['name']} — {c['rule']}\n"
+                                             f"Objectif : {c['goal_text']}   ·   gagné : {fmt(g.run_earned)}"
+                                             f"   ·   ⏱ {fmt_time(t)}{limit}")
+            self.style(self.btn_abandon, "Sûr ?" if confirming == "abandon" else "Abandonner", True, RED)
+            self.chal_active.pack(fill="x", pady=(0, round(8 * self.s)), before=self.chal_list)
+        else:
+            self.chal_active.pack_forget()
+        for cid, (name, btn) in self.chal_rows.items():
+            done = cid in g.challenges_done
+            name.config(text=CHMAP[cid]["name"] + ("   ✅" if done else ""), fg=GREEN if done else FG)
+            if g.in_challenge(cid):
+                self.style(btn, "En cours", False, BG2)
+            elif g.challenge:
+                self.style(btn, "Lancer", False, BG2)
+            elif confirming == cid:
+                self.style(btn, "Sûr ?", True, RED)
+            else:
+                self.style(btn, "Rejouer" if done else "Lancer", True, "#9b3b3b" if not done else "#555566")
+
     def _build_achievements(self, page):
         s, f = self.s, self.f
         self.ach_head = tk.Label(page, font=f(13), fg=FG, bg=BG, justify="left", anchor="w")
@@ -500,19 +577,20 @@ class RebirthPanel:
                 self.style(btn, "MAX", False, BG2)
             else:
                 c = cost(pid)
-                self.style(btn, f"{fmt(c)} {icon}", wallet >= c, color)
+                self.style(btn, f"{fmt(c)} {icon}", wallet >= c and not self.app.g.challenge, color)
 
     def refresh(self):
         g = self.app.g
         ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
-                 "ach": self.app.ach_unseen > 0, "cards": g.chests > 0}
+                 "ach": self.app.ach_unseen > 0, "cards": g.chests > 0, "chal": bool(g.challenge)}
         for key, text, color in self.TABS:
             self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
                                       fg=color if key == self.tab else MUTED)
         if self.tab == "ach":
             self.app.ach_unseen = 0
         {"rebirth": self.refresh_rebirth, "transcend": self.refresh_transcend,
-         "ach": self.refresh_achievements, "cards": self.refresh_cards}[self.tab](g)
+         "ach": self.refresh_achievements, "cards": self.refresh_cards,
+         "chal": self.refresh_challenges}[self.tab](g)
         st = g.stats
         fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
         self.stats.config(text=(
@@ -606,6 +684,9 @@ class App:
         self.g.on("coin_spawn", lambda g, i: self.refresh_ui())
         self.g.on("coin_missed", lambda g, i: self.refresh_ui())
         self.g.on("auto_rebirth", self.on_auto_rebirth)
+        self.g.on("challenge_start", self.on_challenge_start)
+        self.g.on("challenge_done", self.on_challenge_done)
+        self.g.on("challenge_failed", self.on_challenge_failed)
         self.saved_pos = None
         last_seen = self.load()
 
@@ -959,7 +1040,7 @@ class App:
 
     def refresh_ui(self):
         g = self.g
-        border = g.biome_data()["color"] or BORDER
+        border = "#d0453a" if g.challenge else (g.biome_data()["color"] or BORDER)
         if self.root.cget("bg") != border:
             self.root.configure(bg=border)
         if len(self.slot_canvases) != len(g.slots):
@@ -1022,7 +1103,9 @@ class App:
         return (f"Clic : +{fmt(g.click_value())}\n"
                 f"Revenus : {fmt(g.income())}/s   (multiplicateur {fmt_mult(g.mult())})\n"
                 f"Gagné cette partie : {fmt(g.run_earned)}\n"
-                f"Biome : {b['icon']} {b['name']} — {', '.join(b['desc'])}")
+                f"Biome : {b['icon']} {b['name']} — {', '.join(b['desc'])}"
+                + (f"\n⚔ Défi : {CHMAP[g.challenge['id']]['icon']} {CHMAP[g.challenge['id']]['name']} — "
+                   f"{CHMAP[g.challenge['id']]['goal_text']} ({fmt(g.run_earned)} gagnés)" if g.challenge else ""))
 
     def slot_tip(self, i):
         g = self.g
@@ -1074,6 +1157,9 @@ class App:
                          "   (Ctrl+clic)")
         elif nxt:
             lines.append(f"🦋 Évolution au niveau {EVOLVE_LEVEL} : {nxt['icon']} {nxt['name']}")
+        if g.in_challenge("builder"):
+            lines += ["", "⚔ Défi Sans améliorations : niveau 1 obligatoire", "Clic droit : options"]
+            return "\n".join(lines)
         lines += ["", f"Clic : améliorer — {fmt(g.upgrade_cost(s))}",
                   "Maj+clic : améliorer au max   ·   Clic droit : options"]
         return "\n".join(lines)
@@ -1202,6 +1288,8 @@ class App:
                 continue
             cost = g.build_cost(b["id"])
             ok = g.money >= cost
+            if g.in_challenge("monoculture") and any(s and s["b"] != b["id"] for s in g.slots):
+                continue            # défi : un seul type de bâtiment
             if not ok and b["cost"] > max(g.money, g.run_earned, 10) * 50:
                 if shown_locked:
                     continue
@@ -1290,6 +1378,26 @@ class App:
         self.save()
         self.refresh_ui()
 
+    def on_challenge_start(self, g, cid):
+        c = CHMAP[cid]
+        self.flash.clear()
+        self.after_change(rebuild=True)
+        self.toast(f"⚔  Défi lancé : {c['icon']} {c['name']}  —  {c['goal_text']}", 6000, "#ff6b6b")
+
+    def on_challenge_done(self, g, cid):
+        c = CHMAP[cid]
+        self.after_change(rebuild=True)
+        self.save()
+        self.toast(f"🏆  Défi réussi : {c['icon']} {c['name']} !   Récompense : {c['reward']}", 8000, GOLD,
+                   urgent=True)
+
+    def on_challenge_failed(self, g, cid, reason):
+        c = CHMAP[cid]
+        self.after_change(rebuild=True)
+        self.save()
+        if reason != "abandon":
+            self.toast(f"⌛  Défi échoué ({reason}) : {c['icon']} {c['name']}", 6000, RED, urgent=True)
+
     def on_auto_rebirth(self, g, gain, biome):
         if self.panel:
             self.panel.close_biome_choice()
@@ -1329,6 +1437,9 @@ class App:
         self.refresh_ui()
 
     def on_money_click(self, e):
+        if self.g.in_challenge("zen"):
+            self.toast("🧘  Défi Zen : pas de clics !", 2500, MUTED)
+            return
         self.g.click()
         self.money_lbl.config(fg="white")
         self.root.after(110, lambda: self.money_lbl.config(fg=GOLD))

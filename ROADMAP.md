@@ -173,9 +173,25 @@ Le tirage est fait une seule fois par partie (rouvrir le panneau ne relance pas 
   l'onglet Renaissance, l'infobulle de l'argent, celle des bâtiments et le guide.
 - 5 succès « Biomes ». Sauvegarde v7. Ajouter un biome = une entrée dans `BIOMES` (`content.py`).
 
-### 3.2 Défis
-Parties à contraintes récompensées une fois : « Minimaliste » (1M avec 5 cases), « Monoculture »,
-« Sans clic », « Course » (10M en 20 min), « Pollueur » (gagner 1B avec 4 Usines à côté de Fermes).
+### ✅ 3.2 Défis (faits)
+Onglet ⚔ Défis. Lancer un défi relance la partie (renaissance si des étoiles sont prêtes) et on repart
+**comme au premier jour** : étoiles, reliques, succès, cartes et bonus d'étoiles suspendus (rien n'est
+perdu). Réussir = récompense définitive, les contraintes sautent et la partie continue. Abandonner,
+renaître ou transcender arrête le défi sans récompense. Bordure rouge sur la barre pendant le défi.
+
+| Défi | Contrainte | Objectif | Récompense |
+|---|---|---|---|
+| 🤏 Minimaliste | 5 cases max | 1B | +1 case de départ |
+| 🌾 Monoculture | un seul type à la fois | 10M | voisins du même type +10 % |
+| 🧘 Zen | ni clics ni pièces | 100B | +2 h de hors-ligne max |
+| ⏱ Sprint | 15 min | 100M | Frénésie +50 % de durée |
+| 🏭 Pollueur | 4 Usines collées à une Ferme | 1B | Pollution réduite de moitié |
+| 🧱 Sans améliorations | tout reste niveau 1 | 100M | constructions −10 % |
+| 🏚 Ermite | aucun effet de voisinage | 10B | effets de voisinage +10 % |
+| 🥀 Disette | revenus ÷10 | 1M | revenus +25 % |
+
+Calibrage : `python tools/simulate_challenges.py` (bot qui sait aussi remplacer un bâtiment).
+3 succès « Défis ». Sauvegarde v9. Idées : défis hebdomadaires tirés au sort, défis cumulables.
 
 ### ✅ 3.3 Automatisation (faite — bonus d'étoiles)
 - 👷 **Contremaître** (20 ⭐, x3 par niveau, max 5) : toutes les 5 s, améliore le bâtiment le moins
@@ -209,7 +225,7 @@ zoomé à 125 % il chevauche la barre. Piste : boutique repliable ou défilante.
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
 5. ~~Évolutions~~ ✅ · ~~Biomes~~ ✅ · ~~Automatisation~~ ✅
-6. Défis, confort
+6. ~~Défis~~ ✅ · **Confort**
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`
 (1ʳᵉ renaissance < 10 min, partie complète entre 30 min et 2 h).

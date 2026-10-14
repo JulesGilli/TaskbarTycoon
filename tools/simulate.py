@@ -18,7 +18,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tycoon.content import BUILDINGS, MAX_SLOTS  # noqa: E402
+from tycoon.content import BUILDINGS  # noqa: E402
 from tycoon.game import Game  # noqa: E402
 from tycoon.util import fmt  # noqa: E402
 
@@ -45,7 +45,7 @@ def best_action(g):
             h.money = 1e300
             h.upgrade(i)
             opts.append(((h.income() - base) / c, c, ("upgrade", i)))
-    if len(g.slots) < MAX_SLOTS:
+    if len(g.slots) < g.max_slots():
         ratio = base / len(g.slots) / g.slot_cost() if all(g.slots) else 0
         opts.append((ratio, g.slot_cost(), ("slot",)))
     return max(opts) if opts else None

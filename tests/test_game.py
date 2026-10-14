@@ -895,6 +895,138 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual((d["auto"], d["layout"], d["layout_pending"]), ({}, [], []))
 
 
+def veteran():
+    """Une partie avancée : beaucoup d'étoiles, de bonus, de reliques et une carte."""
+    g = with_card(Game(), "compost")
+    g.stars, g.stars_total, g.rebirths = 50, 5000, 3
+    g.perks = {"prod": 5, "land": 6, "start": 8, "foreman": 1}
+    g.relics_total, g.relic_perks = 4, {"cosmos": 1}
+    g.achievements = {"build_1": 1.0}
+    return g
+
+
+class ChallengeTests(unittest.TestCase):
+    def test_start_is_a_first_day_run(self):
+        g = veteran()
+        g.run_earned = 0
+        self.assertTrue(g.start_challenge("minimalist"))
+        self.assertEqual(g.challenge["id"], "minimalist")
+        self.assertEqual(g.mult(), 1.0)                 # étoiles, reliques, succès suspendus
+        self.assertEqual(g.money, 10)                   # Capital suspendu
+        self.assertEqual(len(g.slots), 5)               # Terrain suspendu
+        self.assertEqual(g.card_value("boost", "farm"), 0)
+        self.assertFalse(g.automation_on("foreman"))
+        self.assertFalse(g.buy_perk("deal"))
+        self.assertEqual(g.perks["land"], 6)            # rien n'est perdu pour autant
+        self.assertFalse(g.start_challenge("zen"))      # un seul défi à la fois
+
+    def test_start_with_pending_stars_is_a_rebirth(self):
+        g = veteran()
+        g.earn(1e7)
+        g.start_challenge("hermit")
+        self.assertEqual(g.stars_total, 5010)
+        self.assertEqual(g.rebirths, 4)
+        self.assertEqual(g.biome, "plains")
+
+    def test_success_lifts_constraints_and_gives_reward(self):
+        g = veteran()
+        g.start_challenge("minimalist")
+        self.assertEqual(g.max_slots(), 5)
+        seen = []
+        g.on("challenge_done", lambda game, cid: seen.append(cid))
+        g.earn(1e9)
+        g.advance(0.1)
+        self.assertEqual(seen, ["minimalist"])
+        self.assertIsNone(g.challenge)
+        self.assertIn("minimalist", g.challenges_done)
+        self.assertGreater(g.mult(), 1)                 # bonus revenus
+        self.assertEqual(g.start_slots(), 5 + 6 + 1)    # récompense : +1 case de départ
+        self.assertIn("challenge_1", g.achievements)
+
+    def test_sprint_fails_after_the_time_limit(self):
+        g = Game()
+        g.start_challenge("sprint")
+        failed = []
+        g.on("challenge_failed", lambda game, cid, reason: failed.append(reason))
+        g.advance(15 * 60 + 1)
+        self.assertEqual(failed, ["temps écoulé"])
+        self.assertNotIn("sprint", g.challenges_done)
+        self.assertEqual(g.stats["challenges_failed"], 1)
+
+    def test_rebirth_abandons(self):
+        g = Game()
+        g.start_challenge("poverty")
+        g.run_earned = 1e7          # objectif atteint, mais renaître avant le contrôle abandonne
+        g.rebirth()
+        self.assertIsNone(g.challenge)
+        self.assertNotIn("poverty", g.challenges_done)
+
+    def test_constraints(self):
+        g = Game()
+        g.start_challenge("monoculture")
+        g.money = 1e9
+        self.assertTrue(g.build(0, "farm"))
+        self.assertFalse(g.build(1, "saw"))
+        self.assertTrue(g.build(1, "farm"))
+        g = Game()
+        g.start_challenge("builder")
+        g.money = 1e9
+        g.build(0, "farm")
+        self.assertEqual(g.upgrade(0, 5), 0)
+        g = Game()
+        g.start_challenge("zen")
+        self.assertEqual(g.click(), 0)
+        g.build(0, "farm")
+        g.coin_timer = 0
+        g.tick_coin(1)
+        self.assertIsNone(g.coin)
+        g = Game()
+        g.start_challenge("hermit")
+        g.money = 1e9
+        g.build(0, "farm")
+        g.build(1, "saw")
+        self.assertEqual(g.adjacency(0), [])
+        g = Game()
+        g.start_challenge("poverty")
+        self.assertAlmostEqual(g.mult(), 0.1)
+
+    def test_polluter_goal_needs_four_pairs(self):
+        from tycoon.challenges import CHMAP as CH
+        g = row_t("farm", "factory", "farm", "factory", "farm", "factory", "factory", "farm")
+        g.run_earned = 2e9
+        self.assertTrue(CH["polluter"]["goal"](g))
+        g = row_t("farm", "factory", "farm", "factory", "mine", "factory")
+        g.run_earned = 2e9
+        self.assertFalse(CH["polluter"]["goal"](g))
+
+    def test_rewards(self):
+        g = row("farm", "farm", "factory")
+        g.challenges_done = {k: 1.0 for k in ("monoculture", "polluter", "hermit", "builder", "zen", "sprint")}
+        self.assertAlmostEqual(g.adjacency_mult(0), 1 + 0.35 * 1.1)
+        self.assertAlmostEqual(dict(g.adjacency(1))["Pollution"], -0.15 * 1.1)
+        self.assertAlmostEqual(g.build_cost("mine"), Game().build_cost("mine") * 0.9)
+        self.assertEqual(g.offline_cap(), 10 * 3600)
+        g.coin = {"slot": 0, "left": 5}
+        g.collect_coin(0, "frenzy")
+        self.assertEqual(g.buffs["frenzy"], 45)
+        h = row("farm")
+        base = h.income()
+        h.challenges_done = {"poverty": 1.0}
+        self.assertAlmostEqual(h.income(), base * 1.25)
+
+    def test_challenge_saved_and_migrated(self):
+        g = Game()
+        g.start_challenge("sprint")
+        g.advance(60)
+        g.challenges_done = {"zen": 5.0}
+        h = g.clone()
+        self.assertEqual(h.challenge["id"], "sprint")
+        self.assertAlmostEqual(h.challenge["time"], 60)
+        self.assertEqual(h.challenges_done, {"zen": 5.0})
+        d = savefile.migrate(dict(V1_SAVE, version=8))
+        self.assertEqual((d["challenge"], d["challenges_done"]), (None, {}))
+
+
 class TranscendTests(unittest.TestCase):
     def test_relic_gain_uses_fourth_root(self):
         g = Game()
