@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 
-SAVE_VERSION = 2
+SAVE_VERSION = 3
 
 
 def save_dir():
@@ -31,7 +31,17 @@ def _v1_to_v2(d):
     return d
 
 
-MIGRATIONS = {1: _v1_to_v2}
+def _v2_to_v3(d):
+    """v3 : Transcendance (reliques) et compteur de renaissances toutes transcendances confondues."""
+    d.setdefault("relics", 0)
+    d.setdefault("relics_total", 0)
+    d.setdefault("relic_perks", {})
+    d.setdefault("transcendences", 0)
+    d.setdefault("stats", {}).setdefault("rebirths_total", int(d.get("rebirths", 0)))
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3}
 
 
 def migrate(d):

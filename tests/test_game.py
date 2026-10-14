@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tycoon import save as savefile  # noqa: E402
+from tycoon.content import STAR_UNIT as STAR_UNIT_FOR_TESTS  # noqa: E402
 from tycoon.game import STAT_DEFAULTS, Game  # noqa: E402
 
 # Sauvegarde au format v1 (celui de la toute première version du jeu).
@@ -127,6 +128,105 @@ class EventAndStatsTests(unittest.TestCase):
         self.assertEqual(g.stats["clicks"], 1)
 
 
+class TranscendTests(unittest.TestCase):
+    def test_relic_gain_uses_fourth_root(self):
+        g = Game()
+        g.stars_total = 999_999
+        self.assertEqual(g.relics_gain(), 0)
+        g.stars_total = 1_000_000
+        self.assertEqual(g.relics_gain(), 3)
+        g.stars_total = 3_301_827          # la vraie partie au moment de cette version
+        self.assertEqual(g.relics_gain(), 4)
+        g.stars_total = 16_000_000         # 16x plus d'étoiles -> 2x plus de reliques
+        self.assertEqual(g.relics_gain(), 6)
+
+    def test_next_relic_threshold_is_exact(self):
+        g = Game()
+        for stars in (1e6, 2.5e6, 4e7, 9e9):
+            g.stars_total = int(stars)
+            need = g.next_relic_at()
+            before = g.relics_gain()
+            g.stars_total = int(need) + 1
+            self.assertEqual(g.relics_gain(), before + 1)
+
+    def test_pending_stars_count(self):
+        g = Game()
+        g.stars_total = 900_000
+        g.run_earned = STAR_UNIT_FOR_TESTS * 200_000 ** 2   # +200K étoiles en attente
+        self.assertEqual(g.transcend_stars(), 1_100_000)
+        self.assertEqual(g.relics_gain(), 3)
+
+    def test_transcend_resets_stars_and_keeps_relics(self):
+        g = Game()
+        g.stars, g.stars_total, g.rebirths = 50, 2_000_000, 7
+        g.perks = {"prod": 5, "land": 3, "start": 2}
+        g.money = 1e20
+        g.build(0, "star")
+        seen = []
+        g.on("transcend", lambda game, **d: seen.append(d))
+        gain = g.transcend()
+        self.assertEqual(gain, 3)
+        self.assertEqual(seen, [{"gain": 3, "stars": 2_000_000}])
+        self.assertEqual((g.stars, g.stars_total, g.rebirths), (0, 0, 0))
+        self.assertEqual((g.relics, g.relics_total, g.transcendences), (3, 3, 1))
+        self.assertEqual(g.perks, {})
+        self.assertEqual(g.money, 10)
+        self.assertEqual(len(g.slots), 5)
+        self.assertTrue(all(s is None for s in g.slots))
+        self.assertEqual(g.transcend(), 0)
+
+    def test_heritage_keeps_star_perks_except_productivity(self):
+        g = Game()
+        g.relic_perks = {"heritage": 1}
+        g.stars_total = 1_000_000
+        g.perks = {"prod": 5, "land": 3, "start": 2}
+        g.transcend()
+        self.assertEqual(g.perks, {"land": 3, "start": 2})
+        self.assertEqual(len(g.slots), 8)
+        self.assertEqual(g.money, 1000)
+
+    def test_relics_multiply_income(self):
+        g = layout_game()
+        base = g.income()
+        g.relics_total = 2              # +50 % chacune
+        self.assertAlmostEqual(g.income(), base * 2)
+        g.relic_perks = {"cosmos": 1}   # x2
+        self.assertAlmostEqual(g.income(), base * 4)
+
+    def test_echo_raises_star_bonus(self):
+        g = Game()
+        g.stars_total = 10
+        self.assertAlmostEqual(g.mult(), 2.0)
+        g.relic_perks = {"echo": 5}
+        self.assertAlmostEqual(g.mult(), 3.0)
+
+    def test_buy_relic(self):
+        g = Game()
+        g.relics = 3
+        self.assertTrue(g.buy_relic("cosmos"))     # coûte 1
+        self.assertFalse(g.buy_relic("cosmos"))    # coûte 3, il en reste 2
+        self.assertTrue(g.buy_relic("heritage"))   # coûte 2
+        self.assertFalse(g.buy_relic("heritage"))  # max 1
+        self.assertEqual(g.relics, 0)
+
+    def test_horizon_and_warp(self):
+        g = Game()
+        g.relic_perks = {"horizon": 2, "warp": 1}
+        self.assertEqual(g.max_slots(), 18)
+        g.slots = [None] * 16
+        g.money = 1e30
+        self.assertTrue(g.buy_slot())
+        self.assertEqual(g.offline_cap(), 12 * 3600)
+
+    def test_cosmic_buildings_need_transcendence(self):
+        g = Game()
+        g.money = 1e30
+        self.assertFalse(g.build(0, "hole"))
+        g.transcendences = 1
+        self.assertTrue(g.build(0, "hole"))
+        self.assertFalse(g.build(1, "nebula"))
+
+
 class SaveTests(TempSaveDir):
     def test_v1_save_migrates_without_loss(self):
         with open(savefile.save_path(), "w", encoding="utf-8") as f:
@@ -134,9 +234,11 @@ class SaveTests(TempSaveDir):
         data = savefile.load_save()
         self.assertEqual(data["version"], savefile.SAVE_VERSION)
         self.assertEqual(data["stats"]["max_level"], 55)
+        self.assertEqual(data["stats"]["rebirths_total"], 2)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "save.v1.bak")))
         g = Game()
         g.from_dict(data)
+        self.assertEqual((g.relics, g.relics_total, g.transcendences), (0, 0, 0))
         self.assertEqual((g.stars, g.stars_total, g.rebirths), (3406, 15078, 2))
         self.assertEqual(g.perks["prod"], 13)
         self.assertEqual(len(g.slots), 7)

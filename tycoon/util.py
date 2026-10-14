@@ -18,6 +18,10 @@ def fmt(n):
     return s + SUFFIXES[e]
 
 
+def fmt_mult(m):
+    return f"x{m:.2f}" if m < 1000 else "x" + fmt(m)
+
+
 def fmt_time(t):
     t = int(t)
     h, m = divmod(t // 60, 60)

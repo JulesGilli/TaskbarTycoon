@@ -3,7 +3,8 @@ import math
 from collections import defaultdict
 
 from .content import (BASE_SLOTS, BMAP, MAX_SLOTS, MILESTONES, OFFLINE_CAP, PAIR_RULES, PMAP,
-                      SAME_TYPE_BONUS, STAR_UNIT)
+                      RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE_BONUS, STAR_BONUS, STAR_UNIT,
+                      TRANSCEND_MIN)
 
 STAT_DEFAULTS = dict(
     play_time=0.0,          # secondes passées avec le jeu ouvert
@@ -20,11 +21,13 @@ STAT_DEFAULTS = dict(
     best_run_earned=0.0,    # plus gros gains sur une partie terminée
     fastest_rebirth=None,   # partie la plus courte avant une renaissance (s)
     max_level=0,            # plus haut niveau atteint par un bâtiment
+    rebirths_total=0,       # renaissances de toutes les transcendances
 )
 
 # Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
 #   build(i, bid)  upgrade(i, levels)  sell(i, bid, value)  swap(i, j)  slot(count)
 #   click(value)   rebirth(gain)       perk(pid, level)     offline(gain, seconds)
+#   transcend(gain, stars)              relic(rid, level)
 
 
 class Game:
@@ -42,6 +45,10 @@ class Game:
         self.rebirths = 0
         self.perks = {}
         self.slots = [None] * BASE_SLOTS
+        self.relics = 0             # reliques à dépenser
+        self.relics_total = 0       # reliques gagnées depuis toujours (donnent le bonus)
+        self.relic_perks = {}
+        self.transcendences = 0
         self.stats = dict(STAT_DEFAULTS)
 
     def wipe(self):
@@ -76,6 +83,7 @@ class Game:
         self.on("click", on_click)
         self.on("perk", lambda g, **d: self._inc("perks_bought"))
         self.on("offline", lambda g, gain, seconds: self._inc("offline_earned", gain))
+        self.on("rebirth", lambda g, **d: self._inc("rebirths_total"))
 
     # ----- calculs -----
     def perk(self, pid):
@@ -84,8 +92,25 @@ class Game:
     def discount(self):
         return 1 - 0.05 * self.perk("deal")
 
+    def relic(self, rid):
+        return self.relic_perks.get(rid, 0)
+
+    def star_bonus(self):
+        """Bonus de revenus apporté par chaque étoile gagnée."""
+        return STAR_BONUS + 0.02 * self.relic("echo")
+
     def mult(self):
-        return (1 + 0.10 * self.stars_total) * (1 + 0.25 * self.perk("prod"))
+        return ((1 + self.star_bonus() * self.stars_total) * (1 + 0.25 * self.perk("prod"))
+                * (1 + RELIC_BONUS * self.relics_total) * 2 ** self.relic("cosmos"))
+
+    def max_slots(self):
+        return MAX_SLOTS + self.relic("horizon")
+
+    def offline_cap(self):
+        return OFFLINE_CAP + 4 * 3600 * self.relic("warp")
+
+    def building_unlocked(self, bid):
+        return BMAP[bid].get("transcend", 0) <= self.transcendences
 
     def count(self, bid):
         return sum(1 for s in self.slots if s and s["b"] == bid)
@@ -163,6 +188,28 @@ class Game:
         m = PMAP[pid]["max"]
         return m is not None and self.perk(pid) >= m
 
+    def relic_cost(self, rid):
+        r = RMAP[rid]
+        return r["base"] * r["growth"] ** self.relic(rid)
+
+    def relic_maxed(self, rid):
+        m = RMAP[rid]["max"]
+        return m is not None and self.relic(rid) >= m
+
+    def transcend_stars(self):
+        """Étoiles prises en compte : celles déjà gagnées + celles de la partie en cours."""
+        return self.stars_total + self.stars_gain()
+
+    def relics_gain(self):
+        stars = self.transcend_stars()
+        if stars < TRANSCEND_MIN:
+            return 0
+        return int(RELIC_FACTOR * (stars / TRANSCEND_MIN) ** 0.25 + 1e-9)
+
+    def next_relic_at(self):
+        """Étoiles totales nécessaires pour une relique de plus."""
+        return max(TRANSCEND_MIN, TRANSCEND_MIN * ((self.relics_gain() + 1) / RELIC_FACTOR) ** 4)
+
     # ----- temps -----
     def earn(self, amount):
         self.money += amount
@@ -179,7 +226,7 @@ class Game:
             self.stats["best_income"] = inc
 
     def offline(self, elapsed):
-        t = min(max(0.0, elapsed), OFFLINE_CAP)
+        t = min(max(0.0, elapsed), self.offline_cap())
         gain = self.income() * t * (0.25 + 0.15 * self.perk("offline"))
         self.earn(gain)
         self.stats["run_time"] += max(0.0, elapsed)
@@ -189,7 +236,7 @@ class Game:
     # ----- actions -----
     def build(self, i, bid):
         cost = self.build_cost(bid)
-        if self.slots[i] is not None or self.money < cost:
+        if self.slots[i] is not None or self.money < cost or not self.building_unlocked(bid):
             return False
         self.money -= cost
         self.slots[i] = {"b": bid, "lvl": 1, "spent": cost}
@@ -243,7 +290,7 @@ class Game:
 
     def buy_slot(self):
         cost = self.slot_cost()
-        if len(self.slots) >= MAX_SLOTS or self.money < cost:
+        if len(self.slots) >= self.max_slots() or self.money < cost:
             return False
         self.money -= cost
         self.slots.append(None)
@@ -270,16 +317,47 @@ class Game:
         self.rebirths += 1
         self.money = self.start_money()
         self.run_earned = 0.0
-        self.slots = [None] * min(MAX_SLOTS, BASE_SLOTS + self.perk("land"))
+        self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
         self.emit("rebirth", gain=gain)
         return gain
+
+    def transcend(self):
+        """Renaissance profonde : étoiles, bonus d'étoiles et renaissances repartent de zéro."""
+        gain = self.relics_gain()
+        if gain < 1:
+            return 0
+        stars = self.transcend_stars()
+        st = self.stats
+        st["best_run_earned"] = max(st["best_run_earned"], self.run_earned)
+        st["run_time"] = 0.0
+        self.relics += gain
+        self.relics_total += gain
+        self.transcendences += 1
+        self.perks = ({k: v for k, v in self.perks.items() if k != "prod"}
+                      if self.relic("heritage") else {})
+        self.stars = 0
+        self.stars_total = 0
+        self.rebirths = 0
+        self.money = self.start_money()
+        self.run_earned = 0.0
+        self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        self.emit("transcend", gain=gain, stars=stars)
+        return gain
+
+    def buy_relic(self, rid):
+        if self.relic_maxed(rid) or self.relics < self.relic_cost(rid):
+            return False
+        self.relics -= self.relic_cost(rid)
+        self.relic_perks[rid] = self.relic(rid) + 1
+        self.emit("relic", rid=rid, level=self.relic_perks[rid])
+        return True
 
     def buy_perk(self, pid):
         if self.perk_maxed(pid) or self.stars < self.perk_cost(pid):
             return False
         self.stars -= self.perk_cost(pid)
         self.perks[pid] = self.perk(pid) + 1
-        if pid == "land" and len(self.slots) < MAX_SLOTS:
+        if pid == "land" and len(self.slots) < self.max_slots():
             self.slots.append(None)
         self.emit("perk", pid=pid, level=self.perks[pid])
         return True
@@ -288,7 +366,9 @@ class Game:
     def to_dict(self):
         return dict(money=self.money, run_earned=self.run_earned, total_earned=self.total_earned,
                     stars=self.stars, stars_total=self.stars_total, rebirths=self.rebirths,
-                    perks=self.perks, slots=self.slots, stats=self.stats)
+                    perks=self.perks, slots=self.slots, stats=self.stats,
+                    relics=self.relics, relics_total=self.relics_total,
+                    relic_perks=self.relic_perks, transcendences=self.transcendences)
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -298,8 +378,12 @@ class Game:
         self.stars_total = int(d.get("stars_total", 0))
         self.rebirths = int(d.get("rebirths", 0))
         self.perks = {k: int(v) for k, v in d.get("perks", {}).items() if k in PMAP}
+        self.relics = int(d.get("relics", 0))
+        self.relics_total = int(d.get("relics_total", 0))
+        self.relic_perks = {k: int(v) for k, v in (d.get("relic_perks") or {}).items() if k in RMAP}
+        self.transcendences = int(d.get("transcendences", 0))
         slots = []
-        for s in d.get("slots", [])[:MAX_SLOTS]:
+        for s in d.get("slots", [])[:self.max_slots()]:
             if isinstance(s, dict) and s.get("b") in BMAP:
                 slots.append({"b": s["b"], "lvl": max(1, int(s.get("lvl", 1))),
                               "spent": float(s.get("spent", 0))})

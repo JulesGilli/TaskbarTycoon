@@ -3,8 +3,9 @@
 Objectif : allonger la durée de vie sans casser la boucle actuelle (poser → améliorer → renaître),
 et **sans jamais casser une sauvegarde existante**.
 
-État actuel : 9 bâtiments, 16 cases, synergie entre voisins identiques, paliers x2,
-renaissance (étoiles = √(gains / 100K)), 6 bonus d'étoiles, gains hors-ligne, statistiques.
+État actuel : 12 bâtiments (dont 3 cosmiques), 16 à 20 cases, synergie entre voisins identiques,
+paliers x2, renaissance (étoiles = √(gains / 100K)), 6 bonus d'étoiles, Transcendance avec
+5 bonus de reliques, gains hors-ligne, statistiques.
 
 ---
 
@@ -21,20 +22,26 @@ renaissance (étoiles = √(gains / 100K)), 6 bonus d'étoiles, gains hors-ligne
 
 ---
 
-## ⚠ Phase 0.5 — Fin de partie qui s'emballe (à décider ensemble)
+## ✅ Phase 0.5 — Transcendance 🌌 (faite)
 
-Constat sur une vraie partie : en 2 renaissances, 15 078 étoiles, tous les bonus au max sauf
-Productivité, et +2,7 M d'étoiles disponibles à la renaissance suivante.
-Cause : les étoiles croissent en √(gains) et chaque étoile ajoute +10 % **linéairement**,
-donc chaque partie rapporte de quoi rendre la suivante beaucoup plus riche → explosion.
+Choix : **garder l'emballement des étoiles** et ajouter une deuxième couche de prestige comme mur.
 
-Pistes (aucune n'enlève d'étoiles déjà gagnées) :
-1. **Bonus dégressif** : +10 % par étoile jusqu'à 100, puis la puissance croît en √ au-delà.
-2. **Étoiles en log** au-delà d'un seuil : `gain = √(E/1e5)` jusqu'à 1e12, puis logarithmique.
-3. **Contenu plus haut** : bâtiments jusqu'à 1e30+ pour que les gros nombres servent à quelque chose.
-4. Garder l'explosion comme « fun » mais ajouter la **Transcendance** (phase 3.4) comme vrai mur.
+- Débloquée à **1M étoiles gagnées** (celles de la partie en cours comptent).
+- Reliques ◆ = `floor(3 × (étoiles / 1M) ^ 0.25)` : 1M → 3, 16M → 6, 470M → 14.
+  La racine quatrième est le mur : **16x plus d'étoiles pour 2x plus de reliques**.
+- Remet à zéro : argent, cases, étoiles, bonus d'étoiles, renaissances.
+  Garde : reliques, boutique de reliques, statistiques, total gagné.
+- Chaque relique gagnée : **+50 % de revenus**, même dépensée.
+- Boutique de reliques : Puissance cosmique (x2, sans limite), Écho stellaire (+2 % par étoile),
+  Héritage (garde les bonus d'étoiles sauf Productivité), Horizon (16 → 20 cases),
+  Distorsion (+4 h de hors-ligne max).
+- Nouveaux bâtiments : 🕳 Trou noir (1ʳᵉ transcendance), ✴ Nébuleuse (2ᵉ), ♾ Multivers (3ᵉ).
+- Panneau à 2 onglets ⭐ / 🌌, pastille violette sur l'étoile quand c'est disponible.
+- Sauvegarde v3. Rythme : `python tools/simulate_transcend.py` (4 reliques → ~2–4 j pour revenir à 1M
+  étoiles ; 14 reliques → ~10 h).
 
-→ À choisir avant la phase 2, sinon les nouveaux bâtiments seront dépassés en une partie.
+Idées pour plus tard : succès liés à la Transcendance, 4ᵉ bâtiment cosmique, reliques qui modifient
+le voisinage (« Pont », voisinage à distance 2), une 3ᵉ couche si un jour la 2ᵉ s'emballe aussi.
 
 ---
 
@@ -120,9 +127,9 @@ Parties à contraintes récompensées une fois : « Minimaliste » (1M avec 5 ca
 **Contremaître** (améliore seul), **Architecte** (reconstruit la disposition après renaissance),
 **Comptable** (renaissance auto au-delà d'un seuil).
 
-### 3.4 Transcendance 🌌
-Vers 500 étoiles au total (à recaler après la phase 0.5). Réinitialise étoiles et bonus,
-donne des **Reliques** : 20 cases, voisinage à distance 2, 4ᵉ choix de biome, plus d'emplacements de cartes…
+### 3.4 Transcendance 🌌 → faite (voir phase 0.5)
+Reste à brancher sur les phases suivantes : reliques donnant un 4ᵉ choix de biome,
+plus d'emplacements de cartes, voisinage à distance 2.
 
 ---
 
@@ -134,11 +141,11 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 
 ## Ordre recommandé
 1. ~~Phase 0~~ ✅
-2. **Phase 0.5** : décider du rééquilibrage
+2. ~~Phase 0.5 : Transcendance~~ ✅
 3. **Phase 2.1** (bonus/malus de voisinage) + Phase 1.1 (succès)
 4. Pièce dorée + Coffres de plans (la pièce sert de source de coffres)
 5. Évolutions, biomes, automatisation
-6. Défis, Transcendance, confort
+6. Défis, confort
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`
 (1ʳᵉ renaissance < 10 min, partie complète entre 30 min et 2 h).

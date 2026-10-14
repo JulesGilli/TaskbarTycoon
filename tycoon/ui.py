@@ -9,9 +9,10 @@ from tkinter import messagebox
 from . import save as savefile
 from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, taskbar_rect,
                      virtual_screen)
-from .content import BMAP, BUILDINGS, MAX_SLOTS, PERKS, PMAP, STAR_UNIT
+from .content import (BMAP, BUILDINGS, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT,
+                      TRANSCEND_MIN)
 from .game import Game
-from .util import fmt, fmt_time
+from .util import fmt, fmt_mult, fmt_time
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(ROOT_DIR, "taskbar_tycoon.pyw")
@@ -28,6 +29,7 @@ GREEN = "#4cd27a"
 RED = "#e05555"
 STAR = "#ffd84a"
 ACCENT = "#3d6df2"
+VIOLET = "#b48cff"
 UI = "Segoe UI"
 UIB = "Segoe UI Semibold"
 EMOJI = "Segoe UI Emoji"
@@ -46,10 +48,12 @@ def rrect(c, x1, y1, x2, y2, r, **kw):
 
 
 class RebirthPanel:
-    def __init__(self, app):
+    TABS = (("rebirth", "⭐ Renaissance", STAR), ("transcend", "🌌 Transcendance", VIOLET))
+
+    def __init__(self, app, tab="rebirth"):
         self.app = app
-        s = app.scale
-        f = lambda px, bold=False: (UIB if bold else UI, -round(px * s))
+        s = self.s = app.scale
+        f = self.f = lambda px, bold=False: (UIB if bold else UI, -round(px * s))
         t = self.win = tk.Toplevel(app.root)
         t.overrideredirect(True)
         t.attributes("-topmost", True)
@@ -59,27 +63,48 @@ class RebirthPanel:
 
         head = tk.Frame(body, bg=BG)
         head.pack(fill="x")
-        tk.Label(head, text="⭐ Renaissance", font=f(19, True), fg=STAR, bg=BG).pack(side="left")
+        self.tab_lbls = {}
+        for key, text, _ in self.TABS:
+            lbl = tk.Label(head, text=text, font=f(17, True), bg=BG, cursor="hand2")
+            lbl.pack(side="left", padx=(0, round(16 * s)))
+            lbl.bind("<Button-1>", lambda e, k=key: self.show(k))
+            self.tab_lbls[key] = lbl
         close = tk.Label(head, text="✕", font=f(15), fg=MUTED, bg=BG, cursor="hand2")
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: app.close_panel())
 
-        self.info = tk.Label(body, justify="left", anchor="w", font=f(13), fg=FG, bg=BG)
-        self.info.pack(fill="x", pady=(round(8 * s), round(8 * s)))
-        self.rb = tk.Button(body, font=f(14, True), relief="flat", bd=0, cursor="hand2",
-                            pady=round(6 * s), command=self.click_rebirth)
-        self.rb.pack(fill="x")
+        host = tk.Frame(body, bg=BG)
+        host.pack(fill="x")
+        self.pages = {"rebirth": tk.Frame(host, bg=BG), "transcend": tk.Frame(host, bg=BG)}
+        self._build_rebirth(self.pages["rebirth"])
+        self._build_transcend(self.pages["transcend"])
 
-        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=round(12 * s))
-        tk.Label(body, text="Boutique d'étoiles", font=f(15, True), fg=FG, bg=BG).pack(anchor="w")
-        tk.Label(body, text="Dépenser une étoile ne fait pas perdre son bonus de +10 %.",
-                 font=f(11), fg=MUTED, bg=BG).pack(anchor="w", pady=(0, round(6 * s)))
+        self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
+        self.stats.pack(anchor="w", pady=(round(10 * s), 0))
+        self.confirm = {"rebirth": 0.0, "transcend": 0.0}
+        self.tab = None
+        self.show(tab)
 
-        grid = tk.Frame(body, bg=BG)
+    # ----- construction -----
+    def _header(self, page):
+        s, f = self.s, self.f
+        info = tk.Label(page, justify="left", anchor="w", font=f(13), fg=FG, bg=BG)
+        info.pack(fill="x", pady=(round(8 * s), round(8 * s)))
+        btn = tk.Button(page, font=f(14, True), relief="flat", bd=0, cursor="hand2", pady=round(6 * s))
+        btn.pack(fill="x")
+        return info, btn
+
+    def _shop(self, page, title, items, buy):
+        s, f = self.s, self.f
+        tk.Frame(page, bg=BORDER, height=1).pack(fill="x", pady=round(12 * s))
+        tk.Label(page, text=title, font=f(15, True), fg=FG, bg=BG).pack(anchor="w")
+        note = tk.Label(page, font=f(11), fg=MUTED, bg=BG, justify="left")
+        note.pack(anchor="w", pady=(0, round(6 * s)))
+        grid = tk.Frame(page, bg=BG)
         grid.pack(fill="x")
         grid.columnconfigure(1, weight=1)
-        self.rows = {}
-        for r, p in enumerate(PERKS):
+        rows = {}
+        for r, p in enumerate(items):
             tk.Label(grid, text=p["icon"], font=(EMOJI, -round(20 * s)), fg=FG, bg=BG) \
                 .grid(row=r, column=0, padx=(0, round(10 * s)), pady=round(3 * s))
             txt = tk.Frame(grid, bg=BG)
@@ -89,13 +114,29 @@ class RebirthPanel:
             lvl = tk.Label(grid, font=f(12), fg=MUTED, bg=BG, width=6)
             lvl.grid(row=r, column=2, padx=round(8 * s))
             btn = tk.Button(grid, font=f(12, True), relief="flat", bd=0, cursor="hand2", width=7,
-                            command=lambda pid=p["id"]: self.buy(pid))
+                            command=lambda pid=p["id"]: buy(pid))
             btn.grid(row=r, column=3)
-            self.rows[p["id"]] = (lvl, btn)
+            rows[p["id"]] = (lvl, btn)
+        return note, rows
 
-        self.stats = tk.Label(body, justify="left", font=f(11), fg=MUTED, bg=BG)
-        self.stats.pack(anchor="w", pady=(round(10 * s), 0))
-        self.confirm_until = 0.0
+    def _build_rebirth(self, page):
+        self.info, self.rb = self._header(page)
+        self.rb.config(command=lambda: self.click("rebirth"))
+        self.star_note, self.rows = self._shop(page, "Boutique d'étoiles", PERKS, self.buy)
+
+    def _build_transcend(self, page):
+        self.t_info, self.tb = self._header(page)
+        self.tb.config(command=lambda: self.click("transcend"))
+        self.relic_note, self.relic_rows = self._shop(page, "Boutique de reliques", RELICS, self.buy_relic)
+
+    # ----- actions -----
+    def show(self, tab):
+        if tab == self.tab:
+            return
+        for page in self.pages.values():
+            page.pack_forget()
+        self.pages[tab].pack(fill="x")
+        self.tab = tab
         self.refresh()
 
     @staticmethod
@@ -104,15 +145,18 @@ class RebirthPanel:
                    bg=color if enabled else BG2, fg="white", activebackground=shade(color, 1.2),
                    activeforeground="white", disabledforeground=MUTED)
 
-    def click_rebirth(self):
+    def click(self, kind):
         g = self.app.g
-        if g.stars_gain() < 1:
+        if (g.stars_gain() if kind == "rebirth" else g.relics_gain()) < 1:
             return
-        if time.time() < self.confirm_until:
-            self.confirm_until = 0
-            self.app.do_rebirth()
+        if time.time() < self.confirm[kind]:
+            self.confirm[kind] = 0
+            if kind == "rebirth":
+                self.app.do_rebirth()
+            else:
+                self.app.do_transcend()
         else:
-            self.confirm_until = time.time() + 3
+            self.confirm[kind] = time.time() + 3
         self.refresh()
 
     def buy(self, pid):
@@ -120,40 +164,94 @@ class RebirthPanel:
             self.app.after_change(rebuild=(pid == "land"))
         self.refresh()
 
+    def buy_relic(self, rid):
+        if self.app.g.buy_relic(rid):
+            self.app.after_change()
+        self.refresh()
+
+    # ----- affichage -----
+    def _shop_rows(self, rows, table, level, maxed, cost, wallet, icon, color):
+        for pid, (lvl, btn) in rows.items():
+            p = table[pid]
+            lvl.config(text=f"Nv {level(pid)}" + (f"/{p['max']}" if p["max"] else ""))
+            if maxed(pid):
+                self.style(btn, "MAX", False, BG2)
+            else:
+                c = cost(pid)
+                self.style(btn, f"{fmt(c)} {icon}", wallet >= c, color)
+
     def refresh(self):
         g = self.app.g
+        for key, text, color in self.TABS:
+            ready = (g.stars_gain() if key == "rebirth" else g.relics_gain()) >= 1
+            self.tab_lbls[key].config(text=text + ("  ✦" if ready and key != self.tab else ""),
+                                      fg=color if key == self.tab else MUTED)
+        if self.tab == "rebirth":
+            self.refresh_rebirth(g)
+        else:
+            self.refresh_transcend(g)
+        st = g.stats
+        fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
+        self.stats.config(text=(
+            f"Multiplicateur global : {fmt_mult(g.mult())}\n"
+            f"Total gagné (toutes parties) : {fmt(g.total_earned)}\n"
+            f"Temps de jeu : {fmt_time(st['play_time'])}   ·   partie en cours : {fmt_time(st['run_time'])}\n"
+            f"Meilleur revenu : {fmt(st['best_income'])}/s   ·   renaissance la plus rapide : {fastest}\n"
+            f"Renaissances (toutes) : {st['rebirths_total']}   ·   transcendances : {g.transcendences}\n"
+            f"Bâtiments construits : {st['buildings_built']}   ·   niveau max : {st['max_level']}"
+            f"   ·   clics : {st['clicks']}"))
+        self.app.place_popup(self.win, self.app.star_c)
+
+    def refresh_rebirth(self, g):
         gain = g.stars_gain()
+        pct = g.star_bonus() * 100
         self.info.config(text=(
             f"Étoiles à dépenser : {fmt(g.stars)}      Gagnées au total : {fmt(g.stars_total)}\n"
-            f"Bonus permanent : +{fmt(g.stars_total * 10)} % de revenus\n"
+            f"Bonus permanent : +{fmt(g.stars_total * pct)} % de revenus\n"
             f"Renaissances : {g.rebirths}\n\n"
             f"Gains de cette partie : {fmt(g.run_earned)}\n"
             f"Prochaine étoile à : {fmt(g.next_star_at())}"))
         if gain >= 1:
-            if time.time() < self.confirm_until:
+            if time.time() < self.confirm["rebirth"]:
                 self.style(self.rb, "Sûr ? Re-clique pour tout recommencer", True, RED)
             else:
                 self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐", True, "#b8860b")
         else:
             self.style(self.rb, f"Renaissance possible dès {fmt(STAR_UNIT)} gagnés", False, BG2)
-        for pid, (lvl, btn) in self.rows.items():
-            p = PMAP[pid]
-            lvl.config(text=f"Nv {g.perk(pid)}" + (f"/{p['max']}" if p["max"] else ""))
-            if g.perk_maxed(pid):
-                self.style(btn, "MAX", False, BG2)
+        self.star_note.config(text=f"Dépenser une étoile ne fait pas perdre son bonus de +{pct:g} %.")
+        self._shop_rows(self.rows, PMAP, g.perk, g.perk_maxed, g.perk_cost, g.stars, "⭐", ACCENT)
+
+    def refresh_transcend(self, g):
+        gain = g.relics_gain()
+        stars = g.transcend_stars()
+        pending = g.stars_gain()
+        nxt = next((b for b in BUILDINGS if not g.building_unlocked(b["id"])), None)
+        unlock = (f"Prochain bâtiment : {nxt['icon']} {nxt['name']} (transcendance n°{nxt['transcend']})"
+                  if nxt else "Tous les bâtiments sont débloqués")
+        kept = "Productivité" if g.relic("heritage") else "bonus d'étoiles"
+        if stars < TRANSCEND_MIN and not g.transcendences:
+            lines = [f"La Transcendance se débloque à {fmt(TRANSCEND_MIN)} étoiles gagnées.",
+                     f"Tu en as {fmt(stars)}" + (f" (dont +{fmt(pending)} en attente)" if pending else "") + ".",
+                     "", unlock]
+        else:
+            lines = [f"Reliques à dépenser : {fmt(g.relics)}      Gagnées au total : {fmt(g.relics_total)}",
+                     f"Bonus permanent : +{fmt(g.relics_total * RELIC_BONUS * 100)} % de revenus",
+                     f"Transcendances : {g.transcendences}", "",
+                     f"Étoiles comptées : {fmt(stars)}"
+                     + (f"  (dont +{fmt(pending)} de la partie en cours)" if pending else ""),
+                     f"Prochaine relique à : {fmt(g.next_relic_at())} étoiles",
+                     unlock, f"Remet à zéro : argent, étoiles, {kept}, renaissances."]
+        self.t_info.config(text="\n".join(lines))
+        if gain >= 1:
+            if time.time() < self.confirm["transcend"]:
+                self.style(self.tb, "Sûr ? Étoiles et renaissances repartent de zéro", True, RED)
             else:
-                cost = g.perk_cost(pid)
-                self.style(btn, f"{fmt(cost)} ⭐", g.stars >= cost, ACCENT)
-        st = g.stats
-        fastest = fmt_time(st["fastest_rebirth"]) if st["fastest_rebirth"] is not None else "—"
-        self.stats.config(text=(
-            f"Multiplicateur global : x{g.mult():.2f}\n"
-            f"Total gagné (toutes parties) : {fmt(g.total_earned)}\n"
-            f"Temps de jeu : {fmt_time(st['play_time'])}   ·   partie en cours : {fmt_time(st['run_time'])}\n"
-            f"Meilleur revenu : {fmt(st['best_income'])}/s   ·   renaissance la plus rapide : {fastest}\n"
-            f"Bâtiments construits : {st['buildings_built']}   ·   niveau max : {st['max_level']}"
-            f"   ·   clics : {st['clicks']}"))
-        self.app.place_popup(self.win, self.app.star_c)
+                self.style(self.tb, f"Transcender   →   +{fmt(gain)} ◆", True, "#7b4fd6")
+        else:
+            self.style(self.tb, f"🔒  {fmt(TRANSCEND_MIN)} étoiles requises", False, BG2)
+        self.relic_note.config(
+            text=f"Chaque relique gagnée donne +{RELIC_BONUS * 100:g} % de revenus, même dépensée.")
+        self._shop_rows(self.relic_rows, RMAP, g.relic, g.relic_maxed, g.relic_cost, g.relics, "◆", "#7b4fd6")
 
 
 class App:
@@ -324,7 +422,7 @@ class App:
             c.bind("<Button-3>", lambda e, i=i: self.on_slot_right(e, i))
             self.bind_tip(c, lambda i=i: self.slot_tip(i))
             self.slot_canvases.append(c)
-        if len(self.g.slots) >= MAX_SLOTS:
+        if len(self.g.slots) >= self.g.max_slots():
             self.plus_c.pack_forget()
         elif not self.plus_c.winfo_ismapped():
             self.plus_c.pack(side="left", before=self.star_c)
@@ -374,7 +472,7 @@ class App:
     def draw_plus(self):
         c, g = self.plus_c, self.g
         c.delete("all")
-        if len(g.slots) >= MAX_SLOTS:
+        if len(g.slots) >= g.max_slots():
             return
         S, p, gap = self.S, self.pad, self.gap
         x1, y1, x2, y2 = gap // 2, p, gap // 2 + S, p + S
@@ -407,6 +505,10 @@ class App:
         if ready:
             c.create_text((x1 + x2) / 2, y2 - S * 0.15, text=f"+{fmt(gain)}", fill=STAR,
                           font=(UIB, -round(S * 0.22)))
+        if g.relics_gain() >= 1:   # Transcendance disponible : pastille violette
+            dr = max(3, round(S * 0.10))
+            c.create_oval(x1 + 1, y1 + 1, x1 + 2 * dr + 1, y1 + 2 * dr + 1,
+                          fill=VIOLET if self.pulse else shade(VIOLET, 0.7), outline=BG)
 
     def refresh_ui(self):
         g = self.g
@@ -459,7 +561,7 @@ class App:
     def money_tip(self):
         g = self.g
         return (f"Clic : +{fmt(g.click_value())}\n"
-                f"Revenus : {fmt(g.income())}/s   (multiplicateur x{g.mult():.2f})\n"
+                f"Revenus : {fmt(g.income())}/s   (multiplicateur {fmt_mult(g.mult())})\n"
                 f"Gagné cette partie : {fmt(g.run_earned)}")
 
     def slot_tip(self, i):
@@ -488,14 +590,20 @@ class App:
         return "\n".join(lines)
 
     def plus_tip(self):
-        return f"Nouvelle case — {fmt(self.g.slot_cost())}\n({len(self.g.slots)}/{MAX_SLOTS} cases)"
+        return f"Nouvelle case — {fmt(self.g.slot_cost())}\n({len(self.g.slots)}/{self.g.max_slots()} cases)"
 
     def star_tip(self):
         g = self.g
         gain = g.stars_gain()
         head = (f"Renaissance disponible : +{fmt(gain)} ⭐" if gain >= 1
                 else f"Renaissance dès {fmt(STAR_UNIT)} gagnés ({fmt(g.run_earned)})")
-        return f"{head}\nÉtoiles : {fmt(g.stars)}   ·   bonus +{fmt(g.stars_total * 10)} %\nClic : ouvrir le panneau"
+        lines = [head, f"Étoiles : {fmt(g.stars)}   ·   bonus +{fmt(g.stars_total * g.star_bonus() * 100)} %"]
+        if g.relics_gain() >= 1:
+            lines.append(f"🌌 Transcendance disponible : +{fmt(g.relics_gain())} ◆")
+        elif g.relics_total:
+            lines.append(f"Reliques : {fmt(g.relics)}   ·   bonus +{fmt(g.relics_total * RELIC_BONUS * 100)} %")
+        lines.append("Clic : ouvrir le panneau")
+        return "\n".join(lines)
 
     # ----- toast -----
     def toast(self, text, ms=4000, color=FG):
@@ -537,7 +645,17 @@ class App:
         m.add_command(label="Construire…", state="disabled")
         m.add_separator()
         shown_locked = False
+        teased = False
+        can_transcend = g.transcendences > 0 or g.transcend_stars() >= TRANSCEND_MIN
         for b in BUILDINGS:
+            if not g.building_unlocked(b["id"]):
+                # Aperçu du prochain bâtiment cosmique, seulement quand la Transcendance est en vue
+                if can_transcend and not teased:
+                    teased = True
+                    n = b["transcend"]
+                    m.add_command(label=f"🔒  {b['icon']}  {b['name']}",
+                                  accelerator=f"{n} transcendance{'s' if n > 1 else ''}", state="disabled")
+                continue
             cost = g.build_cost(b["id"])
             ok = g.money >= cost
             if not ok and b["cost"] > max(g.money, g.run_earned, 10) * 50:
@@ -667,8 +785,21 @@ class App:
             self.flash.clear()
             self.after_change(rebuild=True)
             self.save()
-            self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐   (bonus total +{fmt(self.g.stars_total * 10)} %)",
+            pct = self.g.stars_total * self.g.star_bonus() * 100
+            self.toast(f"✨  Renaissance n°{self.g.rebirths} !  +{fmt(gain)} ⭐   (bonus total +{fmt(pct)} %)",
                        6000, STAR)
+
+    def do_transcend(self):
+        g = self.g
+        unlocked_before = {b["id"] for b in BUILDINGS if g.building_unlocked(b["id"])}
+        gain = g.transcend()
+        if gain:
+            self.flash.clear()
+            self.after_change(rebuild=True)
+            self.save()
+            new = [b for b in BUILDINGS if g.building_unlocked(b["id"]) and b["id"] not in unlocked_before]
+            extra = "".join(f"   ·   {b['icon']} {b['name']} débloqué" for b in new)
+            self.toast(f"🌌  Transcendance n°{g.transcendences} !  +{fmt(gain)} ◆{extra}", 8000, VIOLET)
 
     def reset_position(self):
         self.tb = taskbar_rect()
