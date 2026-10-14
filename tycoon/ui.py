@@ -19,6 +19,7 @@ from .content import (ACCOUNTANT_RATIOS, BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETI
                       FRENZY_MULT, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME,
                       TRANSCEND_MIN)
 from .game import Game
+from .unlocks import FMAP, HINTS, HMAP, TAB_UNLOCK
 from .util import fmt, fmt_mult, fmt_time
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,6 +69,7 @@ class RebirthPanel:
         t.overrideredirect(True)
         t.attributes("-topmost", True)
         t.configure(bg=BORDER)
+        t._lock = True
         body = tk.Frame(t, bg=BG, padx=round(16 * s), pady=round(12 * s))
         body.pack(padx=1, pady=1)
 
@@ -129,7 +131,7 @@ class RebirthPanel:
         btn.pack(fill="x")
         return info, btn
 
-    def _shop(self, page, title, items, buy):
+    def _shop(self, page, title, items, buy, widgets=None):
         s, f = self.s, self.f
         tk.Frame(page, bg=BORDER, height=1).pack(fill="x", pady=round(12 * s))
         tk.Label(page, text=title, font=f(15, True), fg=FG, bg=BG).pack(anchor="w")
@@ -152,6 +154,8 @@ class RebirthPanel:
                             command=lambda pid=p["id"]: buy(pid))
             btn.grid(row=r, column=3)
             rows[p["id"]] = (lvl, btn)
+            if widgets is not None:
+                widgets[p["id"]] = grid.grid_slaves(row=r)
         return note, rows
 
     def _build_rebirth(self, page):
@@ -159,7 +163,11 @@ class RebirthPanel:
         self.rb.config(command=lambda: self.click("rebirth"))
         self.biome_box = tk.Frame(page, bg=BG)      # affiché seulement pendant le choix du biome
         self.choosing = False
-        self.star_note, self.rows = self._shop(page, "Boutique d'étoiles", PERKS, self.buy)
+        self.perk_widgets = {}
+        self.star_note, self.rows = self._shop(page, "Boutique d'étoiles", PERKS, self.buy, self.perk_widgets)
+        self.perk_teaser = tk.Label(page, font=self.f(11), fg=MUTED, bg=BG, justify="left")
+        self.perk_teaser.pack(anchor="w", pady=(round(6 * self.s), 0))
+        self._perks_shown = None
 
     def _biome_card(self, parent, bid, row, col):
         s, f = self.s, self.f
@@ -269,8 +277,8 @@ class RebirthPanel:
 
         det = tk.Frame(page, bg=BG2)
         det.pack(fill="x", pady=(round(8 * s), 0))
-        self.card_info = tk.Label(det, font=f(12), fg=FG, bg=BG2, justify="left", anchor="w",
-                                  padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s))
+        self.card_info = tk.Label(det, font=f(12), fg=FG, bg=BG2, justify="left", anchor="nw",
+                                  padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s), height=4)
         self.card_info.pack(fill="x")
         acts = tk.Frame(det, bg=BG2)
         acts.pack(fill="x", padx=round(8 * s), pady=(0, round(6 * s)))
@@ -544,8 +552,8 @@ class RebirthPanel:
                 tile.bind("<Leave>", lambda e: self.ach_detail(None))
                 self.ach_tiles[a["id"]] = tile
                 col += 1
-        self.ach_info = tk.Label(page, font=f(12), fg=FG, bg=BG2, justify="left", anchor="w",
-                                 padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s))
+        self.ach_info = tk.Label(page, font=f(12), fg=FG, bg=BG2, justify="left", anchor="nw",
+                                 padx=round(8 * s), pady=round(5 * s), wraplength=round(470 * s), height=3)
         self.ach_info.pack(fill="x", pady=(round(8 * s), 0))
         self.ach_detail(None)
 
@@ -572,6 +580,9 @@ class RebirthPanel:
         cw, ch = self.content.winfo_reqwidth(), self.content.winfo_reqheight()
         avail = self.app.popup_room() - self.head.winfo_reqheight() - round(34 * self.s)
         vh = max(round(220 * self.s), min(ch, avail))
+        if self._fit:                   # ne jamais rétrécir : sinon le contenu bouge sous la souris
+            cw = max(cw, self._fit[0])
+            vh = min(avail, max(vh, self._fit[1]))
         if (cw, vh, ch) != self._fit:
             self._fit = (cw, vh, ch)
             self.canvas.config(width=cw, height=vh, scrollregion=(0, 0, cw, ch))
@@ -608,8 +619,17 @@ class RebirthPanel:
 
     def refresh_tabs(self):
         g = self.app.g
+        visible = [k for k, _, _ in self.TABS if k not in TAB_UNLOCK or g.feature(TAB_UNLOCK[k])]
+        if visible != getattr(self, "_visible_tabs", None):     # un onglet vient d'apparaître
+            for lbl in self.tab_lbls.values():
+                lbl.pack_forget()
+            for k in visible:
+                self.tab_lbls[k].pack(side="left", padx=(0, round(12 * self.s)), pady=(0, round(6 * self.s)))
+            self._visible_tabs = visible
         ready = {"rebirth": g.stars_gain() >= 1, "transcend": g.relics_gain() >= 1,
                  "ach": self.app.ach_unseen > 0, "cards": g.chests > 0, "chal": bool(g.challenge)}
+        for k in self.app.new_tabs:
+            ready[k] = True
         for key, text, color in self.TABS:
             self.tab_lbls[key].config(text=text + ("  ✦" if ready[key] and key != self.tab else ""),
                                       fg=color if key == self.tab else MUTED)
@@ -643,6 +663,7 @@ class RebirthPanel:
         self.tab = tab
         if tab == "ach":
             self.app.ach_unseen = 0
+        self.app.new_tabs.discard(tab)
         self.scroll = self.scroll_target = 0.0
         self.refresh_tabs()
         self.move_indicator(animate=switching)     # avant refresh(), qui sinon le recalerait d'un coup
@@ -660,7 +681,7 @@ class RebirthPanel:
         g = self.app.g
         if (g.stars_gain() if kind == "rebirth" else g.relics_gain()) < 1:
             return
-        if kind == "rebirth":   # choisir un biome sert de confirmation
+        if kind == "rebirth" and g.feature("biomes"):   # choisir un biome sert de confirmation
             if self.choosing:
                 self.close_biome_choice()
             else:
@@ -723,11 +744,12 @@ class RebirthPanel:
             f"Total gagné (toutes parties) : {fmt(g.total_earned)}\n"
             f"Temps de jeu : {fmt_time(st['play_time'])}   ·   partie en cours : {fmt_time(st['run_time'])}\n"
             f"Meilleur revenu : {fmt(st['best_income'])}/s   ·   renaissance la plus rapide : {fastest}\n"
-            f"Renaissances (toutes) : {st['rebirths_total']}   ·   transcendances : {g.transcendences}\n"
+            f"Renaissances (toutes) : {st['rebirths_total']}"
+            + (f"   ·   transcendances : {g.transcendences}" if g.feature("transcend") else "") + "\n"
             f"Bâtiments construits : {st['buildings_built']}   ·   niveau max : {st['max_level']}"
-            f"   ·   clics : {st['clicks']}\n"
-            f"Succès : {len(g.achievements)}/{len(ACHIEVEMENTS)}"
-            f"   ·   bonus +{(g.achievement_mult() - 1) * 100:.0f} %"))
+            f"   ·   clics : {st['clicks']}"
+            + (f"\nSuccès : {len(g.achievements)}/{len(ACHIEVEMENTS)}"
+               f"   ·   bonus +{(g.achievement_mult() - 1) * 100:.0f} %" if g.feature("achievements") else "")))
         self.fit()
         self.app.place_popup(self.win, self.app.star_c)
 
@@ -747,8 +769,9 @@ class RebirthPanel:
         gain = g.stars_gain()
         pct = g.star_bonus() * 100
         b = g.biome_data()
+        biome_line = f"Biome actuel : {b['icon']} {b['name']} — {', '.join(b['desc'])}\n\n" if g.feature("biomes") else ""
         self.info.config(text=(
-            f"Biome actuel : {b['icon']} {b['name']} — {', '.join(b['desc'])}\n\n"
+            biome_line +
             f"Étoiles à dépenser : {fmt(g.stars)}      Gagnées au total : {fmt(g.stars_total)}\n"
             f"Bonus permanent : +{fmt(g.stars_total * pct)} % de revenus\n"
             f"Renaissances : {g.rebirths}\n\n"
@@ -757,6 +780,11 @@ class RebirthPanel:
         if gain >= 1:
             if self.choosing:
                 self.style(self.rb, "Annuler", True, RED)
+            elif not g.feature("biomes"):
+                if time.time() < self.confirm["rebirth"]:
+                    self.style(self.rb, "Sûr ? Re-clique pour renaître (la partie recommence)", True, RED)
+                else:
+                    self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐", True, "#b8860b")
             else:
                 self.style(self.rb, f"Renaître   →   +{fmt(gain)} ⭐   (choisir un biome)", True, "#b8860b")
         else:
@@ -764,7 +792,17 @@ class RebirthPanel:
                 self.close_biome_choice()
             self.style(self.rb, f"Renaissance possible dès {fmt(STAR_UNIT)} gagnés", False, BG2)
         self.star_note.config(text=f"Dépenser une étoile ne fait pas perdre son bonus de +{pct:g} %.")
-        self._shop_rows(self.rows, PMAP, g.perk, g.perk_maxed, g.perk_cost, g.stars, "⭐", ACCENT)
+        shown = tuple(pid for pid in self.perk_widgets if g.perk_available(pid))
+        if shown != self._perks_shown:          # un bonus vient d'être débloqué : on l'affiche
+            for pid, ws in self.perk_widgets.items():
+                for w in ws:
+                    w.grid() if pid in shown else w.grid_remove()
+            self._perks_shown = shown
+        hidden = len(self.perk_widgets) - len(shown)
+        self.perk_teaser.config(text=f"🔒  {hidden} autre{'s' if hidden > 1 else ''} bonus arriveront avec tes "
+                                     "prochaines renaissances." if hidden else "")
+        self._shop_rows(self.rows, PMAP, lambda pid: g.perks.get(pid, 0), g.perk_maxed, g.perk_cost,
+                        g.stars, "⭐", ACCENT)
 
     def refresh_transcend(self, g):
         gain = g.relics_gain()
@@ -806,6 +844,12 @@ class App:
         self.ach_unseen = 0             # pastille ✦ sur l'onglet Succès
         self.ach_announce_at = time.time() + 1.5   # laisse passer le toast hors-ligne d'abord
         self.g.on("achievement", self.on_achievement)
+        self.g.on("unlock", self.on_unlock)
+        self.unlock_pending = []        # fonctionnalités débloquées pas encore annoncées
+        self.new_tabs = set()           # onglets apparus et pas encore visités (✦)
+        self.hint_win = None            # bulle du tutoriel
+        self.hint_id = None
+        self.hint_seen = {}             # secondes d'affichage par bulle
         self.g.on("coin", self.on_coin)
         self.g.on("coin_spawn", lambda g, i: self.refresh_ui())
         self.g.on("coin_missed", lambda g, i: self.refresh_ui())
@@ -876,6 +920,7 @@ class App:
         self.autosave_loop()
         self.entrance()
         self.frame_loop()
+        self.root.after(1500, self.hint_loop)
 
     # ----- animation -----
     def anim_on(self):
@@ -983,6 +1028,8 @@ class App:
             win.attributes("-alpha", p)
             if getattr(win, "_anchor", None) is not None:
                 self.place_popup(win, win._anchor)
+            elif win is self.hint_win:
+                self.place_hint()
         win.attributes("-alpha", 0.0 if self.anim_on() else 1.0)
         self.anim.tween(f"fade{id(win)}", duration, step, ease=anim.ease_out_cubic)
 
@@ -1029,6 +1076,8 @@ class App:
                         keys.add("star")
                     if g.chests:
                         keys.add("chest")
+                if self.hint_win and not self.anim.running(f"fade{id(self.hint_win)}"):
+                    self.place_hint()
                 for k in keys:
                     if isinstance(k, int):
                         if k < len(self.slot_canvases) and k < len(g.slots):
@@ -1085,6 +1134,118 @@ class App:
         c.create_rectangle(0, 0, w, h, fill="#2a2a33", outline="")
         c.create_rectangle(0, 0, max(0, w * self.shown_progress), h, fill=color, outline="")
 
+    # ----- tutoriel -----
+    def hint_loop(self):
+        try:
+            self.update_hint()
+        except Exception:
+            self.on_error(*sys.exc_info())
+        self.root.after(1000, self.hint_loop)
+
+    def current_hint(self):
+        g = self.g
+        if not g.PROGRESSIVE or "skip" in g.hints_done:
+            return None
+        for h in HINTS:
+            if h["id"] in g.hints_done:
+                continue
+            try:
+                done = h["done"](g)
+            except Exception:
+                done = False
+            if done or (h.get("timeout") and self.hint_seen.get(h["id"], 0) >= h["timeout"]):
+                g.hints_done.append(h["id"])
+                continue
+            try:
+                if h["show"](g):
+                    return h
+            except Exception:
+                pass
+        return None
+
+    def update_hint(self):
+        h = self.current_hint()
+        if h and (self.panel or self.hidden or self.menu_open or self.guide):
+            h = None                        # on ne parle pas par-dessus un panneau ouvert
+        if h:
+            self.hint_seen[h["id"]] = self.hint_seen.get(h["id"], 0) + 1
+        if not h:
+            if self.hint_win:
+                win, self.hint_win, self.hint_id = self.hint_win, None, None
+                self.fade_out(win, dy=8, duration=0.2)
+            return
+        if self.hint_id != h["id"]:
+            if self.hint_win:
+                self.hint_win.destroy()
+            self.hint_win = self.make_hint(h)
+            self.hint_id = h["id"]
+            self.place_hint()
+            self.fade_in(self.hint_win, dy=10, duration=0.3)
+        else:
+            self.place_hint()
+
+    def make_hint(self, h):
+        s = self.scale
+        t = tk.Toplevel(self.root)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        t.configure(bg=ACCENT)
+        box = tk.Frame(t, bg=BG2)
+        box.pack(padx=2, pady=2)
+        row = tk.Frame(box, bg=BG2)
+        row.pack(fill="x")
+        tk.Label(row, text=h["text"], bg=BG2, fg=FG, font=(UIB, -round(13 * s)), justify="left",
+                 padx=round(10 * s), pady=round(6 * s)).pack(side="left")
+        close = tk.Label(row, text="✕", bg=BG2, fg=MUTED, font=(UI, -round(13 * s)), cursor="hand2",
+                         padx=round(8 * s))
+        close.pack(side="right", fill="y")
+        close.bind("<Button-1>", lambda e, hid=h["id"]: self.dismiss_hint(hid))
+        skip = tk.Label(box, text="Passer le tutoriel", bg=BG2, fg="#6a6a7a", font=(UI, -round(10 * s)),
+                        cursor="hand2", padx=round(10 * s))
+        skip.pack(anchor="e", pady=(0, round(3 * s)))
+        skip.bind("<Button-1>", lambda e: self.dismiss_hint("skip"))
+        return t
+
+    def dismiss_hint(self, hid):
+        if hid not in self.g.hints_done:
+            self.g.hints_done.append(hid)
+        self.update_hint()
+        self.save()
+
+    def hint_anchor(self):
+        g = self.g
+        kind = HMAP[self.hint_id]["anchor"] if self.hint_id in HMAP else "money"
+        tiles = self.slot_canvases
+        if kind == "empty":
+            return next((tiles[i] for i, sl in enumerate(g.slots) if sl is None and i < len(tiles)), self.slots_frame)
+        if kind == "building":
+            return next((tiles[i] for i, sl in enumerate(g.slots) if sl and i < len(tiles)), self.slots_frame)
+        if kind == "plus":
+            return self.plus_c if self.plus_c.winfo_ismapped() else self.slots_frame
+        if kind == "star":
+            return self.star_c
+        return self.money_lbl
+
+    def place_hint(self):
+        """Au-dessus de l'élément concerné, en flottant doucement ; au-dessus du toast s'il y en a un."""
+        t = self.hint_win
+        if not t:
+            return
+        a = self.hint_anchor()
+        t.update_idletasks()
+        w, h = t.winfo_reqwidth(), t.winfo_reqheight()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        x = min(max(0, a.winfo_rootx() + a.winfo_width() // 2 - w // 2), max(0, sw - w))
+        ry = self.root.winfo_rooty()
+        above = ry > sh // 2
+        gap = round(8 * self.scale)
+        if self.toast_win:
+            gap += self.toast_win.winfo_height() + round(6 * self.scale)
+        bob = anim.wave(2.4) * 3 * self.scale if self.anim_on() else 0
+        dy = getattr(t, "_dy", 0)
+        y = ry - h - gap - bob + dy if above else ry + self.root.winfo_height() + gap + bob - dy
+        t.geometry(f"+{int(x)}+{int(y)}")
+
     # ----- géométrie -----
     def compute_metrics(self):
         s = self.scale
@@ -1130,6 +1291,10 @@ class App:
         ry = self.root.winfo_rooty()
         sw = self.root.winfo_screenwidth()
         x = min(max(0, ax - w // 2), max(0, sw - w))
+        if getattr(win, "_lock_x", None) is not None:      # fenêtre « posée » : on ne la recentre plus
+            x = min(max(0, win._lock_x), max(0, sw - w))
+        elif getattr(win, "_lock", False):
+            win._lock_x = x
         sh = self.root.winfo_screenheight()
         if ry > sh // 2:            # barre en bas : au-dessus, quitte à toucher le haut de l'écran
             y = max(0, ry - h - 6) + dy
@@ -1398,7 +1563,7 @@ class App:
 
     def draw_chest(self):
         c, g = self.chest_c, self.g
-        show = g.chests > 0
+        show = g.chests > 0 and g.feature("cards")
         if show != self.chest_shown:
             if show:
                 c.pack(side="left", before=self.star_c)
@@ -1467,6 +1632,7 @@ class App:
             self.tip_update()
         if self.panel:
             self.panel.refresh()
+        self.announce_unlocks()
         self.announce_achievements()
 
     # ----- infobulles -----
@@ -1534,8 +1700,8 @@ class App:
         if s is None:
             return ("Case libre — clic pour construire\n"
                     "Les voisins directs se renforcent ou se gênent :\n"
-                    "le menu de construction montre l'effet ici.\n"
-                    "Clic droit sur la poignée ⋮ → Guide des voisins")
+                    "le menu de construction montre l'effet ici."
+                    + ("\nClic droit sur la poignée ⋮ → Guide des voisins" if g.feature("guide") else ""))
         b = g.form(s)
         adj = g.adjacency(i)
         nm = g.next_milestone(s["lvl"])
@@ -1567,7 +1733,7 @@ class App:
             lines.append(f"🏛 Pierre angulaire : +{corner * 100:.0f} %")
         if nm:
             lines.append(f"Revenu x2 au niveau {nm}")
-        nxt = g.next_form(s)
+        nxt = g.next_form(s) if g.feature("evolutions") else None
         if nxt and g.can_evolve(i):
             lines.append(f"🦋 Évolution possible : {nxt['icon']} {nxt['name']} — {fmt(g.evolve_cost(i))}"
                          "   (Ctrl+clic)")
@@ -1612,7 +1778,7 @@ class App:
         t.overrideredirect(True)
         t.attributes("-topmost", True)
         t.configure(bg=BORDER)
-        tk.Label(t, text=text, bg=BG2, fg=color, font=(UIB, -round(14 * self.scale)),
+        tk.Label(t, text=text, bg=BG2, fg=color, font=(UIB, -round(14 * self.scale)), justify="left",
                  padx=round(12 * self.scale), pady=round(7 * self.scale),
                  cursor="hand2" if on_click else "").pack(padx=1, pady=1)
         self.place_popup(t, self.money_lbl)
@@ -1664,8 +1830,39 @@ class App:
 
     # ----- succès -----
     def on_achievement(self, g, aid):
-        self.ach_pending.append(aid)
         self.ach_unseen += 1
+        if g.feature("achievements"):      # avant, ils comptent en silence (annoncés au déblocage)
+            self.ach_pending.append(aid)
+
+    def on_unlock(self, g, fid):
+        self.unlock_pending.append(fid)
+        tab = FMAP[fid].get("tab")
+        if tab:
+            self.new_tabs.add(tab)
+        if fid == "achievements":
+            self.ach_pending = []          # résumés dans l'annonce du déblocage
+
+    def announce_unlocks(self):
+        if not self.unlock_pending or time.time() < self.ach_announce_at:
+            return
+        ids, self.unlock_pending = self.unlock_pending, []
+        g = self.g
+        if len(ids) >= 3:                   # vieille sauvegarde : un seul résumé
+            names = ", ".join(FMAP[f]["icon"] + " " + FMAP[f]["name"] for f in ids)
+            self.toast(f"✨  {len(ids)} nouveautés débloquées :  {names}", 9000, "#9fd3ff",
+                       on_click=lambda: self.open_panel("rebirth"))
+            return
+        for fid in ids:
+            f = FMAP[fid]
+            extra = ""
+            if fid == "achievements" and g.achievements:
+                extra = f"  Tu en as déjà {len(g.achievements)} !"
+            elif fid == "cards" and g.chests:
+                extra = f"  Tu as déjà {g.chests} coffre{'s' if g.chests > 1 else ''} à ouvrir !"
+            tab = f.get("tab")
+            action = (lambda t=tab: self.open_panel(t)) if tab else (self.show_guide if fid == "guide" else None)
+            self.toast(f"✨  Nouveau : {f['icon']} {f['name']}\n{f['desc']}{extra}", 9000, "#9fd3ff",
+                       on_click=action)
 
     def announce_achievements(self):
         if not self.ach_pending or time.time() < self.ach_announce_at:
@@ -1733,8 +1930,9 @@ class App:
             m.add_command(label=f"{b['icon']}  {b['name']}    {sign}{fmt(abs(pv['delta']))}/s{tags}",
                           accelerator=fmt(cost), state="normal" if ok else "disabled",
                           command=lambda bid=b["id"]: self.do_build(i, bid))
-        m.add_separator()
-        m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
+        if g.feature("guide"):
+            m.add_separator()
+            m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
         self.popup(m, e)
 
     def building_menu(self, e, i):
@@ -1744,7 +1942,7 @@ class App:
         m = self.new_menu()
         m.add_command(label=f"{b['icon']}  {b['name']} — niveau {s['lvl']}", state="disabled")
         m.add_separator()
-        nxt = g.next_form(s)
+        nxt = g.next_form(s) if g.feature("evolutions") else None
         if nxt:
             if g.can_evolve(i):
                 ecost = g.evolve_cost(i)
@@ -1768,7 +1966,8 @@ class App:
                       command=lambda: self.do_swap(i, i - 1))
         m.add_command(label="▶  Déplacer à droite", state="normal" if i + 1 < len(g.slots) else "disabled",
                       command=lambda: self.do_swap(i, i + 1))
-        m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
+        if g.feature("guide"):
+            m.add_command(label="📖  Guide des voisins…", command=self.show_guide)
         m.add_separator()
         m.add_command(label="💸  Vendre", accelerator=f"+{fmt(g.sell_value(i))}",
                       command=lambda: self.do_sell(i))
@@ -1779,7 +1978,7 @@ class App:
         sub = self.new_menu(parent)
         self.auto_vars = {}         # gardées en vie tant que le menu existe
         for p in PERKS:
-            if p["id"] not in ("foreman", "architect", "accountant"):
+            if p["id"] not in ("foreman", "architect", "accountant") or not g.perk_available(p["id"]):
                 continue
             owned = g.perk(p["id"]) > 0
             var = tk.BooleanVar(value=bool(g.auto.get(p["id"], True)))
@@ -1910,8 +2109,11 @@ class App:
 
     def grip_menu(self, e):
         m = self.new_menu()
-        m.add_command(label="📖  Guide des voisins", command=self.show_guide)
-        m.add_cascade(label="🤖  Automatisation", menu=self.automation_menu(m))
+        g = self.g
+        if g.feature("guide"):
+            m.add_command(label="📖  Guide des voisins", command=self.show_guide)
+        if any(g.feature(a) for a in ("foreman", "architect", "accountant")):
+            m.add_cascade(label="🤖  Automatisation", menu=self.automation_menu(m))
         m.add_cascade(label="💾  Sauvegardes", menu=self.saves_menu(m))
         self.anim_var = tk.BooleanVar(value=self.anim_on())
         m.add_checkbutton(label="✨  Animations", variable=self.anim_var, command=self.toggle_anim)
@@ -2029,6 +2231,8 @@ class App:
             self.open_panel("rebirth")
 
     def open_panel(self, tab):
+        if tab in TAB_UNLOCK and not self.g.feature(TAB_UNLOCK[tab]):
+            tab = "rebirth"
         if self.panel:
             self.panel.show(tab)
         else:
@@ -2084,6 +2288,7 @@ class App:
         t.overrideredirect(True)
         t.attributes("-topmost", True)
         t.configure(bg=BORDER)
+        t._lock = True
         body = tk.Frame(t, bg=BG, padx=round(16 * s), pady=round(12 * s))
         body.pack(padx=1, pady=1)
         head = tk.Frame(body, bg=BG)

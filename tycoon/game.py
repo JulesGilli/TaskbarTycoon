@@ -9,6 +9,7 @@ from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
 from .cards import (CARD_SLOTS, CARDS, CHEST_INCOME_SECONDS, CHEST_MIN_PRICE, CHEST_PRICE_GROWTH,
                     CHESTS_PER_TRANSCEND, CMAP, PITY, RARITIES, RARITY_ORDER, level_for)
 from .challenges import CHMAP
+from .unlocks import FEATURES, PERK_UNLOCK
 from .content import (ACCOUNTANT_MIN_GAIN, ACCOUNTANT_RATIOS, AURAS, BASE_SLOTS, BIOMES,
                       BIOME_CHOICES, BIOME_MAP, BMAP, COIN_EFFECTS, COIN_INTERVAL, COIN_LIFETIME,
                       COPY_RULES, EVOLUTIONS, EVOLVE_COST, EVOLVE_LEVEL, FOREMAN_INTERVAL, FORMS,
@@ -58,10 +59,14 @@ AUTO_DEFAULTS = {"foreman": True, "architect": True, "accountant": True,
 #   coin_spawn(i)  coin(i, effect, value)  coin_missed(i)
 #   chests(count, source)  card(cid, level, new, fragments)  equip(cid, on)
 #   evolve(i, form, tier)  biome(bid)  auto_rebirth(gain, biome)
-#   challenge_start(cid)  challenge_done(cid)  challenge_failed(cid, reason)
+#   challenge_start(cid)  challenge_done(cid)  challenge_failed(cid, reason)  unlock(fid)
 
 
 class Game:
+    # Progression : les fonctionnalités se débloquent petit à petit (False = tout est ouvert,
+    # utile pour les tests et les simulateurs).
+    PROGRESSIVE = True
+
     def __init__(self):
         self._listeners = defaultdict(list)
         self.rng = random.Random()
@@ -101,6 +106,8 @@ class Game:
         self.layout_pending = set() # cases que l'Architecte doit encore reconstruire
         self.challenge = None       # défi en cours : {"id": ..., "time": secondes}
         self.challenges_done = {}   # id -> date de réussite
+        self.unlocked = {}          # fonctionnalité -> date de déblocage
+        self.hints_done = []        # bulles du tutoriel déjà vues
         self._auto_clock = {"foreman": 0.0, "architect": 0.0, "accountant": 0.0}
         self.stats = dict(STAT_DEFAULTS)
         # Pièce dorée et effets temporaires : ne sont pas sauvegardés
@@ -181,6 +188,34 @@ class Game:
                 new.append(a["id"])
         for aid in new:
             self.emit("achievement", aid=aid)
+        self.check_unlocks()
+        return new
+
+    # ----- progression -----
+    def feature(self, fid):
+        """La fonctionnalité est-elle disponible (débloquée, ou progression désactivée) ?"""
+        return not self.PROGRESSIVE or fid in self.unlocked
+
+    def perk_available(self, pid):
+        return pid not in PERK_UNLOCK or self.feature(PERK_UNLOCK[pid])
+
+    def check_unlocks(self):
+        """Débloque les fonctionnalités dont la condition est remplie ; renvoie les nouvelles."""
+        if not self.PROGRESSIVE:
+            return []
+        new = []
+        for f in FEATURES:
+            if f["id"] in self.unlocked:
+                continue
+            try:
+                ok = f["cond"](self)
+            except Exception:
+                ok = False
+            if ok:
+                self.unlocked[f["id"]] = time.time()
+                new.append(f["id"])
+        for fid in new:
+            self.emit("unlock", fid=fid)
         return new
 
     def achievement_mult(self):
@@ -242,7 +277,7 @@ class Game:
 
     def start_challenge(self, cid):
         """Relance la partie (comme une renaissance si des étoiles sont prêtes) avec les contraintes du défi."""
-        if self.challenge or cid not in CHMAP:
+        if self.challenge or cid not in CHMAP or not self.feature("challenges"):
             return False
         if self.stars_gain() >= 1:
             self.rebirth("plains")
@@ -748,7 +783,7 @@ class Game:
                 self.emit("coin_missed", i=i)
             return
         self.coin_timer -= dt
-        if self.coin_timer > 0 or self.in_challenge("zen"):
+        if self.coin_timer > 0 or self.in_challenge("zen") or not self.feature("coins"):
             return
         built = [i for i, s in enumerate(self.slots) if s]
         if not built:
@@ -767,6 +802,8 @@ class Game:
         if effect is None:
             names, weights = zip(*COIN_EFFECTS)
             effect = self.rng.choices(names, weights)[0]
+        if effect == "chest" and not self.feature("cards"):
+            effect = "jackpot"
         if effect == "helper" and (not self.slots[i] or self.in_challenge("builder")):
             effect = "jackpot"          # plus de bâtiment sous la pièce
         if effect == "frenzy":
@@ -963,6 +1000,8 @@ class Game:
         if gain < 1:
             return 0
         self.abandon_challenge()
+        if not self.feature("biomes"):
+            biome = "plains"
         if biome != "plains" and biome not in self.ensure_biome_offers():
             biome = "plains"
         st = self.stats
@@ -1023,7 +1062,8 @@ class Game:
         return True
 
     def buy_perk(self, pid):
-        if self.challenge or self.perk_maxed(pid) or self.stars < self.perk_cost(pid):
+        if (self.challenge or not self.perk_available(pid) or self.perk_maxed(pid)
+                or self.stars < self.perk_cost(pid)):
             return False
         self.stars -= self.perk_cost(pid)
         self.perks[pid] = self.perks.get(pid, 0) + 1
@@ -1044,7 +1084,8 @@ class Game:
                     chests_bought_run=self.chests_bought_run, forms_seen=self.forms_seen,
                     biome=self.biome, biome_offers=self.biome_offers, biomes_seen=self.biomes_seen,
                     auto=self.auto, layout=self.layout, layout_pending=sorted(self.layout_pending),
-                    challenge=self.challenge, challenges_done=self.challenges_done)
+                    challenge=self.challenge, challenges_done=self.challenges_done,
+                    unlocked=self.unlocked, hints_done=self.hints_done)
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -1070,6 +1111,8 @@ class Game:
         self.challenge = ({"id": ch["id"], "time": float(ch.get("time", 0))}
                           if isinstance(ch, dict) and ch.get("id") in CHMAP else None)
         self.challenges_done = {k: float(v) for k, v in (d.get("challenges_done") or {}).items() if k in CHMAP}
+        self.unlocked = {k: float(v) for k, v in (d.get("unlocked") or {}).items()}
+        self.hints_done = [h for h in (d.get("hints_done") or []) if isinstance(h, str)]
         self.cards = {k: int(v) for k, v in (d.get("cards") or {}).items() if k in CMAP and int(v) > 0}
         self.equipped = [c for c in (d.get("equipped") or []) if c in self.cards][:self.card_slots()]
         self.chests = int(d.get("chests", 0))

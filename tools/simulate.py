@@ -22,6 +22,8 @@ from tycoon.content import BUILDINGS  # noqa: E402
 from tycoon.game import Game  # noqa: E402
 from tycoon.util import fmt  # noqa: E402
 
+Game.PROGRESSIVE = False      # on mesure l'équilibrage des mécaniques, pas le rythme des déblocages
+
 STEP = 10                     # secondes simulées entre deux décisions
 MAX_RUN = 24 * 3600           # durée max d'une partie
 PERK_ORDER = ["prod", "land", "start", "prod", "deal", "prod", "click", "land", "prod"]

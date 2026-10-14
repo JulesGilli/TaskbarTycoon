@@ -11,7 +11,7 @@ import shutil
 import time
 import zlib
 
-SAVE_VERSION = 9
+SAVE_VERSION = 10
 
 
 def save_dir():
@@ -91,8 +91,15 @@ def _v8_to_v9(d):
     return d
 
 
+def _v9_to_v10(d):
+    """v10 : progression (fonctionnalités débloquées, tutoriel). Rattrapées au chargement."""
+    d.setdefault("unlocked", {})
+    d.setdefault("hints_done", [])
+    return d
+
+
 MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7,
-              7: _v7_to_v8, 8: _v8_to_v9}
+              7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10}
 
 
 def migrate(d):

@@ -14,6 +14,10 @@ from tycoon.cards import CMAP, level_for  # noqa: E402
 from tycoon.content import STAR_UNIT as STAR_UNIT_FOR_TESTS  # noqa: E402
 from tycoon.game import STAT_DEFAULTS, Game  # noqa: E402
 
+# Ces tests visent les fonctionnalités elles-mêmes : tout est débloqué d'office.
+# La progression (déblocages) a ses propres tests, qui la réactivent par partie.
+Game.PROGRESSIVE = False
+
 # Sauvegarde au format v1 (celui de la toute première version du jeu).
 V1_SAVE = {
     "money": 4.78e17, "run_earned": 4.85e17, "total_earned": 4.86e17, "stars": 3406,
@@ -1025,6 +1029,87 @@ class ChallengeTests(unittest.TestCase):
         self.assertEqual(h.challenges_done, {"zen": 5.0})
         d = savefile.migrate(dict(V1_SAVE, version=8))
         self.assertEqual((d["challenge"], d["challenges_done"]), (None, {}))
+
+
+def fresh():
+    g = Game()
+    g.PROGRESSIVE = True
+    return g
+
+
+class ProgressionTests(unittest.TestCase):
+    def test_new_game_has_everything_hidden(self):
+        g = fresh()
+        for fid in ("achievements", "coins", "cards", "biomes", "challenges", "transcend", "guide"):
+            self.assertFalse(g.feature(fid), fid)
+        self.assertFalse(g.perk_available("foreman"))
+        self.assertTrue(g.perk_available("prod"))
+
+    def test_unlocks_follow_the_milestones(self):
+        g = fresh()
+        seen = []
+        g.on("unlock", lambda game, fid: seen.append(fid))
+        g.build(0, "farm")
+        self.assertEqual(seen, [])
+        g.earn(2500)
+        g.advance(1.1)
+        self.assertEqual(seen, ["achievements"])
+        g.earn(1e4)
+        g.advance(1.1)
+        self.assertIn("coins", seen)
+        g.money = 1e6
+        g.build(1, "saw")
+        self.assertIn("guide", seen)
+        g.earn(1e7)
+        g.rebirth()
+        self.assertTrue(g.feature("cards"))
+        self.assertFalse(g.feature("biomes"))
+        for _ in range(4):
+            g.earn(1e9)
+            g.rebirth()
+        self.assertTrue(all(g.feature(f) for f in ("biomes", "perks2", "challenges", "foreman",
+                                                     "architect", "accountant")))
+
+    def test_locked_features_are_blocked(self):
+        g = fresh()
+        g.build(0, "farm")
+        g.coin_timer = 0
+        g.tick_coin(1)
+        self.assertIsNone(g.coin)                       # pas de pièce avant le déblocage
+        g.stars = 1000
+        self.assertFalse(g.buy_perk("foreman"))
+        self.assertTrue(g.buy_perk("prod"))
+        self.assertFalse(g.start_challenge("zen"))
+        g.earn(1e7)
+        g.biome_offers = ["desert", "tundra", "forest"]
+        g.rebirth("desert")
+        self.assertEqual(g.biome, "plains")             # biomes pas encore débloqués
+
+    def test_coin_chest_before_cards_becomes_jackpot(self):
+        g = fresh()
+        g.slots[0] = {"b": "farm", "lvl": 1, "spent": 0}
+        g.coin = {"slot": 0, "left": 5}
+        self.assertEqual(g.collect_coin(0, "chest")["effect"], "jackpot")
+
+    def test_old_save_unlocks_retroactively(self):
+        g = fresh()
+        g.from_dict(savefile.migrate(json.loads(json.dumps(V1_SAVE))))
+        self.assertEqual(g.unlocked, {})
+        new = g.check_unlocks()
+        self.assertTrue({"achievements", "coins", "cards", "evolutions"} <= set(new))
+        self.assertFalse(g.feature("challenges"))       # seulement 2 renaissances
+
+    def test_progress_is_saved(self):
+        g = fresh()
+        g.earn(5000)
+        g.check_unlocks()
+        g.hints_done = ["build", "upgrade"]
+        h = g.clone()
+        h.PROGRESSIVE = True
+        self.assertTrue(h.feature("achievements"))
+        self.assertEqual(h.hints_done, ["build", "upgrade"])
+        d = savefile.migrate(dict(V1_SAVE, version=9))
+        self.assertEqual((d["unlocked"], d["hints_done"]), ({}, []))
 
 
 class TranscendTests(unittest.TestCase):

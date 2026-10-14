@@ -235,7 +235,32 @@ Moteur dans `tycoon/anim.py` (courbes ease-out/back, tweens nommés, testé), bo
   heures ; 10 gardées dans `backups/`), **export/import** par le presse-papiers (texte `TT1:…`),
   ouverture du dossier — menu 💾 Sauvegardes de la poignée.
 
-### 4.3 Reste à faire
+### ✅ 4.3 Progression et tutoriel (faits)
+Tout n'est plus visible d'un coup : `tycoon/unlocks.py` dévoile les systèmes un par un, avec une
+annonce « ✨ Nouveau » (une phrase d'explication, clic = ouvre l'onglet) et un ✦ sur l'onglet apparu.
+
+| Déblocage | Condition |
+|---|---|
+| 🏆 Succès (comptés en silence avant) | 2K gagnés |
+| 📖 Guide des voisins | 2 types de bâtiments posés |
+| 🪙 Pièces dorées | 10K gagnés |
+| 🎴 Coffres et cartes (les coffres gagnés avant t'attendent) | 1ʳᵉ renaissance |
+| 🧭 Biomes, 💤 Sommeil, 🍀 Chance | 2ᵉ renaissance |
+| ⚔ Défis, 👷 Contremaître | 3ᵉ renaissance |
+| 📋 Architecte / 🧮 Comptable | 4ᵉ / 5ᵉ renaissance |
+| 🦋 Évolutions | un bâtiment au niveau 50 |
+| 🌌 Onglet Transcendance (aperçu) | 250K étoiles |
+
+- Tutoriel en bulles (construire, améliorer, cliquer, Village, nouvelle case, 1ʳᵉ renaissance,
+  boutique), qui flottent au-dessus de l'élément concerné ; ✕ pour en passer une, « Passer le tutoriel ».
+- Vieilles sauvegardes : tout ce qui est déjà mérité se débloque au chargement (une annonce résumée).
+- Les tests et simulateurs coupent la progression (`Game.PROGRESSIVE = False`). Sauvegarde v10.
+
+Corrigé au passage : survoler une icône de succès changeait la hauteur du panneau, qui bougeait
+sous la souris et faisait boucler le survol. Zones de description à hauteur fixe, panneau qui ne
+rétrécit plus tant qu'il est ouvert, position horizontale figée à l'ouverture.
+
+### 4.4 Reste à faire
 Thèmes de la barre (débloqués par succès), onglet Stats avec graphique, mode compact,
 sons optionnels, coins arrondis des fenêtres (couleur transparente).
 
