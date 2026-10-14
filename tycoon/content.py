@@ -70,7 +70,19 @@ PERKS = [
     dict(id="click",   icon="👆", name="Clic doré",    desc="Clic = +1 s de revenus",    base=1, growth=2, max=10),
     dict(id="offline", icon="💤", name="Sommeil",      desc="+15 % de gains hors-ligne", base=1, growth=2, max=5),
     dict(id="luck",    icon="🍀", name="Chance",       desc="Pièces dorées 10 % plus fréquentes", base=2, growth=2, max=10),
+    # Automatisation (réglages : clic droit sur la poignée ⋮)
+    dict(id="foreman",    icon="👷", name="Contremaître",
+         desc="Améliore le moins cher toutes les 5 s (+1 par niveau)", base=20, growth=3, max=5),
+    dict(id="architect",  icon="📋", name="Architecte",
+         desc="Reconstruit ta disposition après une renaissance", base=50, growth=1, max=1),
+    dict(id="accountant", icon="🧮", name="Comptable",
+         desc="Renaît tout seul au seuil d'étoiles choisi", base=100, growth=1, max=1),
 ]
+
+# --- Automatisation ---------------------------------------------------------
+FOREMAN_INTERVAL = 5.0
+ACCOUNTANT_RATIOS = (1.0, 2.0, 5.0)   # renaître quand le gain = x fois les étoiles déjà gagnées
+ACCOUNTANT_MIN_GAIN = 10              # jamais pour moins de 10 étoiles
 PMAP = {p["id"]: p for p in PERKS}
 
 # --- Pièce dorée ------------------------------------------------------------

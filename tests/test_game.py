@@ -790,6 +790,111 @@ class BiomeTests(unittest.TestCase):
         self.assertEqual((d["biome"], d["biome_offers"], d["biomes_seen"]), ("plains", [], []))
 
 
+class AutomationTests(unittest.TestCase):
+    def test_foreman_upgrades_the_cheapest(self):
+        g = row("farm", "mine")
+        g.money = 1e6
+        g.advance(10)
+        self.assertEqual((g.slots[0]["lvl"], g.slots[1]["lvl"]), (1, 1))   # pas acheté
+        g.perks["foreman"] = 1
+        g.advance(4.9)
+        self.assertEqual(g.slots[0]["lvl"], 1)
+        g.advance(0.2)
+        self.assertEqual((g.slots[0]["lvl"], g.slots[1]["lvl"]), (2, 1))   # la Ferme coûte moins cher
+        g.perks["foreman"] = 3
+        g.advance(5)
+        self.assertEqual(g.stats["auto_upgrades"], 4)
+
+    def test_foreman_respects_money_and_toggle(self):
+        g = row("farm")
+        g.perks["foreman"] = 5
+        g.money = 0
+        g.advance(5)
+        self.assertEqual(g.slots[0]["lvl"], 1)
+        g.money = 1e6
+        g.auto["foreman"] = False
+        g.advance(5)
+        self.assertEqual(g.slots[0]["lvl"], 1)
+
+    def test_architect_rebuilds_the_last_layout(self):
+        g = row("farm", None, "saw", "farm", "mine")
+        g.perks["architect"] = 1
+        g.earn(1e7)
+        g.rebirth()
+        self.assertEqual(g.layout, ["farm", None, "saw", "farm", "mine"])
+        self.assertEqual(g.layout_pending, {0, 2, 3, 4})
+        g.money = 1e9
+        g.build(3, "mine")                      # le joueur change d'avis sur la case 3
+        g.advance(1)
+        self.assertEqual([s["b"] if s else None for s in g.slots], ["farm", None, "saw", "mine", "mine"])
+        self.assertEqual(g.layout_pending, set())
+        g.sell(0)
+        g.advance(1)
+        self.assertIsNone(g.slots[0])           # une vente n'est pas annulée
+        self.assertEqual(g.stats["auto_builds"], 3)
+
+    def test_architect_waits_for_money(self):
+        g = row("mine")
+        g.perks["architect"] = 1
+        g.earn(1e7)
+        g.rebirth()
+        g.money = 10
+        g.advance(1)
+        self.assertIsNone(g.slots[0])
+        g.money = 1e6
+        g.advance(1)
+        self.assertEqual(g.slots[0]["b"], "mine")
+
+    def test_empty_bar_does_not_erase_the_layout(self):
+        g = row("farm", "saw")
+        g.earn(1e7)
+        g.rebirth()
+        g.earn(1e9)
+        g.rebirth()                             # aucune construction pendant cette partie
+        self.assertEqual(g.layout[:2], ["farm", "saw"])
+
+    def test_accountant_rebirths_at_threshold(self):
+        g = Game()
+        g.perks["accountant"] = 1
+        g.stars_total = 100
+        seen = []
+        g.on("auto_rebirth", lambda game, gain, biome: seen.append((gain, biome)))
+        g.run_earned = STAR_UNIT_FOR_TESTS * 99 ** 2       # 99 étoiles < 100 (ratio 1)
+        g.advance(1)
+        self.assertEqual(g.rebirths, 0)
+        g.run_earned = STAR_UNIT_FOR_TESTS * 100 ** 2
+        g.biome_offers = ["desert", "tundra", "forest"]
+        g.auto["biome"] = "tundra"
+        g.advance(1)
+        self.assertEqual(g.rebirths, 1)
+        self.assertEqual(g.biome, "tundra")
+        self.assertEqual(seen[0][1], "tundra")
+        self.assertIn("accountant_1", g.achievements)
+
+    def test_accountant_minimum_and_fallback_biome(self):
+        g = Game()
+        g.perks["accountant"] = 1
+        g.run_earned = STAR_UNIT_FOR_TESTS * 9 ** 2        # 9 étoiles : jamais moins de 10
+        g.advance(1)
+        self.assertEqual(g.rebirths, 0)
+        g.run_earned = STAR_UNIT_FOR_TESTS * 10 ** 2
+        g.biome_offers = ["desert", "volcano", "forest"]
+        g.auto["biome"] = "tundra"                         # pas proposé : Plaine
+        g.advance(1)
+        self.assertEqual((g.rebirths, g.biome), (1, "plains"))
+
+    def test_automation_saved(self):
+        g = row("farm")
+        g.auto["ratio"] = 5.0
+        g.auto["foreman"] = False
+        g.layout, g.layout_pending = ["farm", "saw"], {1}
+        h = g.clone()
+        self.assertEqual((h.auto["ratio"], h.auto["foreman"], h.layout, h.layout_pending),
+                         (5.0, False, ["farm", "saw"], {1}))
+        d = savefile.migrate(dict(V1_SAVE, version=7))
+        self.assertEqual((d["auto"], d["layout"], d["layout_pending"]), ({}, [], []))
+
+
 class TranscendTests(unittest.TestCase):
     def test_relic_gain_uses_fourth_root(self):
         g = Game()

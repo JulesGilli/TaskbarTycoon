@@ -8,13 +8,13 @@ from collections import defaultdict
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP
 from .cards import (CARD_SLOTS, CARDS, CHEST_INCOME_SECONDS, CHEST_MIN_PRICE, CHEST_PRICE_GROWTH,
                     CHESTS_PER_TRANSCEND, CMAP, PITY, RARITIES, RARITY_ORDER, level_for)
-from .content import (AURAS, BASE_SLOTS, BIOME_CHOICES, BIOME_MAP, BIOMES, BMAP, COIN_EFFECTS,
-                      COIN_INTERVAL, COIN_LIFETIME,
-                      COPY_RULES, EVOLUTIONS, EVOLVE_COST, EVOLVE_LEVEL, FORMS, FRENZY_MULT,
-                      FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS, MILESTONES, OFFLINE_CAP,
-                      PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE, SAME_TYPE_BONUS,
-                      SHOOTING_STAR, STAR_BONUS, STAR_UNIT, TIER_INCOME, TIER_UPGRADE_COST,
-                      TRANSCEND_MIN)
+from .content import (ACCOUNTANT_MIN_GAIN, ACCOUNTANT_RATIOS, AURAS, BASE_SLOTS, BIOMES,
+                      BIOME_CHOICES, BIOME_MAP, BMAP, COIN_EFFECTS, COIN_INTERVAL, COIN_LIFETIME,
+                      COPY_RULES, EVOLUTIONS, EVOLVE_COST, EVOLVE_LEVEL, FOREMAN_INTERVAL, FORMS,
+                      FRENZY_MULT, FRENZY_TIME, HELPER_LEVELS, JACKPOT_TIME, MAX_SLOTS, MILESTONES,
+                      OFFLINE_CAP, PAIR_RULES, PMAP, RELIC_BONUS, RELIC_FACTOR, RMAP, SAME_TYPE,
+                      SAME_TYPE_BONUS, SHOOTING_STAR, STAR_BONUS, STAR_UNIT, TIER_INCOME,
+                      TIER_UPGRADE_COST, TRANSCEND_MIN)
 
 STAT_DEFAULTS = dict(
     play_time=0.0,          # secondes passées avec le jeu ouvert
@@ -41,7 +41,13 @@ STAT_DEFAULTS = dict(
     chests_bought=0,
     cards_crafted=0,
     evolutions=0,
+    auto_upgrades=0,        # améliorations faites par le Contremaître
+    auto_builds=0,          # bâtiments posés par l'Architecte
+    auto_rebirths=0,        # renaissances lancées par le Comptable
 )
+
+AUTO_DEFAULTS = {"foreman": True, "architect": True, "accountant": True,
+                 "ratio": ACCOUNTANT_RATIOS[0], "biome": "plains"}
 
 # Événements émis (les écouteurs reçoivent le jeu puis les arguments nommés) :
 #   build(i, bid)  upgrade(i, levels)  sell(i, bid, value)  swap(i, j)  slot(count)
@@ -49,7 +55,7 @@ STAT_DEFAULTS = dict(
 #   transcend(gain, stars)              relic(rid, level)   achievement(aid)
 #   coin_spawn(i)  coin(i, effect, value)  coin_missed(i)
 #   chests(count, source)  card(cid, level, new, fragments)  equip(cid, on)
-#   evolve(i, form, tier)  biome(bid)
+#   evolve(i, form, tier)  biome(bid)  auto_rebirth(gain, biome)
 
 
 class Game:
@@ -60,6 +66,7 @@ class Game:
         self._register_stats()
         self._register_achievements()
         self._register_chests()
+        self.on("build", lambda g, i, **d: self.layout_pending.discard(i))
 
     def _reset_state(self):
         self.money = 10.0
@@ -86,6 +93,10 @@ class Game:
         self.biome = "plains"       # biome de la partie en cours
         self.biome_offers = []      # biomes proposés à la prochaine renaissance (tirés une fois par partie)
         self.biomes_seen = []
+        self.auto = dict(AUTO_DEFAULTS)     # réglages de l'automatisation
+        self.layout = []            # disposition mémorisée à la dernière renaissance (familles ou None)
+        self.layout_pending = set() # cases que l'Architecte doit encore reconstruire
+        self._auto_clock = {"foreman": 0.0, "architect": 0.0, "accountant": 0.0}
         self.stats = dict(STAT_DEFAULTS)
         # Pièce dorée et effets temporaires : ne sont pas sauvegardés
         self.coin = None            # {"slot": i, "left": secondes restantes}
@@ -143,7 +154,7 @@ class Game:
     # ----- succès -----
     ACH_EVENTS = ("build", "upgrade", "sell", "swap", "slot", "click", "rebirth", "perk",
                   "offline", "transcend", "relic", "coin", "coin_missed", "card", "equip", "evolve",
-                  "biome")
+                  "biome", "auto_rebirth")
 
     def _register_achievements(self):
         # enregistrés après les statistiques : elles sont déjà à jour quand on vérifie
@@ -546,6 +557,7 @@ class Game:
         if self._ach_clock >= 1.0:
             self._ach_clock = 0.0
             self.check_achievements()
+        self._auto_tick(dt)
 
     def offline(self, elapsed):
         self.buffs.clear()          # une Frénésie ne dure pas pendant l'absence
@@ -557,6 +569,78 @@ class Game:
         self.stats["run_time"] += max(0.0, elapsed)
         self.emit("offline", gain=gain, seconds=t)
         return gain, t
+
+    # ----- automatisation -----
+    def automation_on(self, key):
+        return self.perk(key) > 0 and bool(self.auto.get(key, True))
+
+    def _auto_tick(self, dt):
+        """Fait travailler les automates achetés et activés (seulement quand le jeu est ouvert)."""
+        clock = self._auto_clock
+        for key, every, work in (("foreman", FOREMAN_INTERVAL, self.foreman_work),
+                                 ("architect", 1.0, self.architect_work),
+                                 ("accountant", 1.0, self.accountant_work)):
+            if not self.automation_on(key):
+                clock[key] = 0.0
+                continue
+            clock[key] += dt
+            if clock[key] >= every:
+                clock[key] = 0.0
+                work()
+
+    def foreman_work(self):
+        """Améliore le bâtiment le moins cher, une fois par niveau du Contremaître."""
+        done = 0
+        for _ in range(self.perk("foreman")):
+            built = [(self.upgrade_cost(s), i) for i, s in enumerate(self.slots) if s]
+            if not built:
+                break
+            cost, i = min(built)
+            if self.money < cost:
+                break
+            self.upgrade(i, 1)
+            done += 1
+        self._inc("auto_upgrades", done)
+        return done
+
+    def architect_work(self):
+        """Reconstruit, de gauche à droite, les cases mémorisées qui sont encore vides."""
+        done = 0
+        for i in sorted(self.layout_pending):
+            if i >= len(self.slots) or i >= len(self.layout) or not self.layout[i]:
+                self.layout_pending.discard(i)
+                continue
+            if self.slots[i] is not None:
+                self.layout_pending.discard(i)
+                continue
+            bid = self.layout[i]
+            if self.building_unlocked(bid) and self.money >= self.build_cost(bid):
+                self.build(i, bid)
+                done += 1
+        self._inc("auto_builds", done)
+        return done
+
+    def accountant_threshold(self):
+        return max(ACCOUNTANT_MIN_GAIN, self.auto.get("ratio", ACCOUNTANT_RATIOS[0]) * self.stars_total)
+
+    def accountant_work(self):
+        gain = self.stars_gain()
+        if gain < self.accountant_threshold():
+            return 0
+        pref = self.auto.get("biome", "plains")
+        biome = pref if pref in self.ensure_biome_offers() else "plains"
+        gain = self.rebirth(biome)
+        if gain:
+            self._inc("auto_rebirths")
+            self.emit("auto_rebirth", gain=gain, biome=self.biome)
+        return gain
+
+    def _remember_layout(self, next_slots):
+        """Mémorise la disposition de la partie qui se termine (si elle n'est pas vide)."""
+        layout = [s["b"] if s else None for s in self.slots]
+        if any(layout):
+            self.layout = layout
+        self.layout_pending = {i for i, b in enumerate(self.layout) if b and i < next_slots}
 
     # ----- pièce dorée -----
     def buff_mult(self):
@@ -798,7 +882,9 @@ class Game:
         self._enter_biome(biome)        # avant de recréer les cases : l'Archipel en limite le nombre
         self.money = self.start_money()
         self.run_earned = 0.0
-        self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        n = min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        self._remember_layout(n)
+        self.slots = [None] * n
         self.chests_bought_run = 0
         self.emit("rebirth", gain=gain)
         self.give_chests(self.chests_for_rebirth(gain), "rebirth")
@@ -824,7 +910,9 @@ class Game:
         self._enter_biome("plains")     # une transcendance repart toujours en Plaine
         self.money = self.start_money()
         self.run_earned = 0.0
-        self.slots = [None] * min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        n = min(self.max_slots(), BASE_SLOTS + self.perk("land"))
+        self._remember_layout(n)
+        self.slots = [None] * n
         self.chests_bought_run = 0
         self.emit("transcend", gain=gain, stars=stars)
         self.give_chests(CHESTS_PER_TRANSCEND, "transcend")
@@ -858,7 +946,8 @@ class Game:
                     achievements=self.achievements, cards=self.cards, equipped=self.equipped,
                     chests=self.chests, fragments=self.fragments, pity=self.pity,
                     chests_bought_run=self.chests_bought_run, forms_seen=self.forms_seen,
-                    biome=self.biome, biome_offers=self.biome_offers, biomes_seen=self.biomes_seen)
+                    biome=self.biome, biome_offers=self.biome_offers, biomes_seen=self.biomes_seen,
+                    auto=self.auto, layout=self.layout, layout_pending=sorted(self.layout_pending))
 
     def from_dict(self, d):
         self.money = float(d.get("money", 10))
@@ -876,6 +965,10 @@ class Game:
         self.biome = d.get("biome") if d.get("biome") in BIOME_MAP else "plains"
         self.biome_offers = [b for b in (d.get("biome_offers") or []) if b in BIOME_MAP and b != "plains"]
         self.biomes_seen = [b for b in (d.get("biomes_seen") or []) if b in BIOME_MAP]
+        self.auto = dict(AUTO_DEFAULTS)
+        self.auto.update({k: v for k, v in (d.get("auto") or {}).items() if k in AUTO_DEFAULTS})
+        self.layout = [b if b in BMAP else None for b in (d.get("layout") or [])]
+        self.layout_pending = {int(i) for i in (d.get("layout_pending") or [])}
         self.cards = {k: int(v) for k, v in (d.get("cards") or {}).items() if k in CMAP and int(v) > 0}
         self.equipped = [c for c in (d.get("equipped") or []) if c in self.cards][:self.card_slots()]
         self.chests = int(d.get("chests", 0))

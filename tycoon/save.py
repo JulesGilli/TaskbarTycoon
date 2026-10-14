@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 
-SAVE_VERSION = 7
+SAVE_VERSION = 8
 
 
 def save_dir():
@@ -73,7 +73,16 @@ def _v6_to_v7(d):
     return d
 
 
-MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7}
+def _v7_to_v8(d):
+    """v8 : automatisation (réglages, disposition mémorisée pour l'Architecte)."""
+    d.setdefault("auto", {})
+    d.setdefault("layout", [])
+    d.setdefault("layout_pending", [])
+    return d
+
+
+MIGRATIONS = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7,
+              7: _v7_to_v8}
 
 
 def migrate(d):

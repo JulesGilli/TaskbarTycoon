@@ -12,7 +12,7 @@ from .util import fmt
 ACH_BONUS = 0.02
 
 CATEGORIES = ["Fortune", "Revenu", "Construction", "Niveaux", "Évolutions", "Voisinage", "Renaissance", "Biomes",
-              "Transcendance", "Boutiques", "Clics", "Pièces", "Cartes", "Temps", "Secrets"]
+              "Transcendance", "Boutiques", "Automatisation", "Clics", "Pièces", "Cartes", "Temps", "Secrets"]
 
 BASE_TYPES = [b["id"] for b in BUILDINGS if not b.get("transcend")]
 COSMIC_TYPES = [b["id"] for b in BUILDINGS if b.get("transcend")]
@@ -161,6 +161,19 @@ _add("Boutiques", "🛒", "perk_max_all", "Collectionneur",
      "Mettre au maximum tous les bonus d'étoiles qui en ont un",
      lambda g: all(g.perk_maxed(p) for p, d in PMAP.items() if d["max"]))
 _add("Boutiques", "⚡", "prod_20", "Productif", "Productivité niveau 20", lambda g: g.perk("prod") >= 20)
+
+# Automatisation
+_AUTOMATA = ("foreman", "architect", "accountant")
+_add("Automatisation", "🤖", "auto_1", "Premier employé", "Acheter un automate",
+     lambda g: any(g.perk(a) for a in _AUTOMATA))
+_add("Automatisation", "🤖", "auto_all", "Usine à gaz", "Posséder les 3 automates en même temps",
+     lambda g: all(g.perk(a) for a in _AUTOMATA))
+_add("Automatisation", "👷", "foreman_1000", "Contremaître zélé", "1 000 améliorations automatiques",
+     lambda g: g.stats["auto_upgrades"] >= 1000)
+_add("Automatisation", "📋", "architect_100", "Copier-coller", "100 bâtiments reconstruits par l'Architecte",
+     lambda g: g.stats["auto_builds"] >= 100)
+_add("Automatisation", "🧮", "accountant_1", "Pilote automatique", "Laisser le Comptable renaître pour toi",
+     lambda g: g.stats["auto_rebirths"] >= 1)
 
 # Clics
 for v, name in [(100, "Cliqueur"), (1000, "Index d'acier"), (10000, "Tendinite")]:

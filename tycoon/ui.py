@@ -12,7 +12,7 @@ from .winapi import (foreground_is_fullscreen, set_topmost, single_instance, tas
 from .achievements import ACH_BONUS, ACHIEVEMENTS, AMAP, CATEGORIES
 from .cards import (CARD_SLOTS, CARDS, CHESTS_PER_TRANSCEND, CMAP, LEVEL_COPIES, PITY, RARITIES,
                     RARITY_ORDER, describe)
-from .content import (BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS,
+from .content import (ACCOUNTANT_RATIOS, BIOME_MAP, BMAP, BUILDINGS, COIN_LIFETIME, EVOLUTIONS, EVOLVE_LEVEL, FORMS,
                       FRENZY_MULT, PERKS, PMAP, RELIC_BONUS, RELICS, RMAP, STAR_UNIT, TIER_INCOME,
                       TRANSCEND_MIN)
 from .game import Game
@@ -605,6 +605,7 @@ class App:
         self.g.on("coin", self.on_coin)
         self.g.on("coin_spawn", lambda g, i: self.refresh_ui())
         self.g.on("coin_missed", lambda g, i: self.refresh_ui())
+        self.g.on("auto_rebirth", self.on_auto_rebirth)
         self.saved_pos = None
         last_seen = self.load()
 
@@ -688,7 +689,11 @@ class App:
         ry = self.root.winfo_rooty()
         sw = self.root.winfo_screenwidth()
         x = min(max(0, ax - w // 2), max(0, sw - w))
-        y = ry - h - 6 if ry - h - 6 >= 0 else ry + self.root.winfo_height() + 6
+        sh = self.root.winfo_screenheight()
+        if ry > sh // 2:            # barre en bas : au-dessus, quitte à toucher le haut de l'écran
+            y = max(0, ry - h - 6)
+        else:                       # barre en haut : en dessous
+            y = ry + self.root.winfo_height() + 6
         win.geometry(f"+{x}+{y}")
 
     # ----- construction de la barre -----
@@ -957,6 +962,8 @@ class App:
         border = g.biome_data()["color"] or BORDER
         if self.root.cget("bg") != border:
             self.root.configure(bg=border)
+        if len(self.slot_canvases) != len(g.slots):
+            self.rebuild_slots()
         self.money_lbl.config(text=fmt(g.money))
         frenzy = g.buffs.get("frenzy")
         if frenzy:
@@ -1084,6 +1091,10 @@ class App:
             lines.append(f"🌌 Transcendance disponible : +{fmt(g.relics_gain())} ◆")
         elif g.relics_total:
             lines.append(f"Reliques : {fmt(g.relics)}   ·   bonus +{fmt(g.relics_total * RELIC_BONUS * 100)} %")
+        working = [p["icon"] + " " + p["name"] for p in PERKS
+                   if p["id"] in ("foreman", "architect", "accountant") and g.automation_on(p["id"])]
+        if working:
+            lines.append("🤖 Au travail : " + ", ".join(working))
         lines.append("Clic : ouvrir le panneau")
         return "\n".join(lines)
 
@@ -1158,8 +1169,8 @@ class App:
         self.toast(text, 6000, GOLD, on_click=lambda: self.open_panel("ach"))
 
     # ----- menus -----
-    def new_menu(self):
-        return tk.Menu(self.root, tearoff=0, bg=BG2, fg=FG, activebackground=ACCENT,
+    def new_menu(self, parent=None):
+        return tk.Menu(parent or self.root, tearoff=0, bg=BG2, fg=FG, activebackground=ACCENT,
                        activeforeground="white", disabledforeground="#62626f",
                        font=(UI, -round(14 * self.scale)), bd=0, relief="flat")
 
@@ -1250,9 +1261,49 @@ class App:
                       command=lambda: self.do_sell(i))
         self.popup(m, e)
 
+    def automation_menu(self, parent):
+        g = self.g
+        sub = self.new_menu(parent)
+        self.auto_vars = {}         # gardées en vie tant que le menu existe
+        for p in PERKS:
+            if p["id"] not in ("foreman", "architect", "accountant"):
+                continue
+            owned = g.perk(p["id"]) > 0
+            var = tk.BooleanVar(value=bool(g.auto.get(p["id"], True)))
+            self.auto_vars[p["id"]] = var
+            sub.add_checkbutton(label=f"{p['icon']}  {p['name']}" + ("" if owned else "   (boutique d'étoiles)"),
+                                variable=var, state="normal" if owned else "disabled",
+                                command=lambda k=p["id"], v=var: self.set_auto(k, v.get()))
+        sub.add_separator()
+        sub.add_command(label="Le Comptable renaît quand le gain atteint :", state="disabled")
+        self.ratio_var = tk.DoubleVar(value=float(g.auto.get("ratio", ACCOUNTANT_RATIOS[0])))
+        for r in ACCOUNTANT_RATIOS:
+            sub.add_radiobutton(label=f"      +{r * 100:.0f} % de tes étoiles", variable=self.ratio_var, value=r,
+                                command=lambda r=r: self.set_auto("ratio", r))
+        b = BIOME_MAP.get(g.auto.get("biome"), BIOME_MAP["plains"])
+        sub.add_command(label=f"Son biome : {b['icon']} {b['name']} (ton dernier choix, sinon Plaine)",
+                        state="disabled")
+        return sub
+
+    def set_auto(self, key, value):
+        self.g.auto[key] = value
+        self.save()
+        self.refresh_ui()
+
+    def on_auto_rebirth(self, g, gain, biome):
+        if self.panel:
+            self.panel.close_biome_choice()
+        self.flash.clear()
+        self.after_change(rebuild=True)
+        self.save()
+        b = g.biome_data()
+        self.toast(f"🧮  Le Comptable a lancé une renaissance :  +{fmt(gain)} ⭐   ·   {b['icon']} {b['name']}",
+                   6000, STAR)
+
     def grip_menu(self, e):
         m = self.new_menu()
         m.add_command(label="📖  Guide des voisins", command=self.show_guide)
+        m.add_cascade(label="🤖  Automatisation", menu=self.automation_menu(m))
         m.add_separator()
         m.add_command(label="Replacer sur la barre des tâches", command=self.reset_position)
         self.startup_var = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
@@ -1477,6 +1528,7 @@ class App:
     def do_rebirth(self, biome="plains"):
         gain = self.g.rebirth(biome)
         if gain:
+            self.g.auto["biome"] = biome     # le Comptable reprendra ce choix
             self.flash.clear()
             self.after_change(rebuild=True)
             self.save()

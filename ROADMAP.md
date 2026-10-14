@@ -177,19 +177,29 @@ Le tirage est fait une seule fois par partie (rouvrir le panneau ne relance pas 
 Parties à contraintes récompensées une fois : « Minimaliste » (1M avec 5 cases), « Monoculture »,
 « Sans clic », « Course » (10M en 20 min), « Pollueur » (gagner 1B avec 4 Usines à côté de Fermes).
 
-### 3.3 Automatisation (bonus d'étoiles chers)
-**Contremaître** (améliore seul), **Architecte** (reconstruit la disposition après renaissance),
-**Comptable** (renaissance auto au-delà d'un seuil).
+### ✅ 3.3 Automatisation (faite — bonus d'étoiles)
+- 👷 **Contremaître** (20 ⭐, x3 par niveau, max 5) : toutes les 5 s, améliore le bâtiment le moins
+  cher, une fois par niveau.
+- 📋 **Architecte** (50 ⭐) : mémorise la disposition à chaque renaissance/transcendance (sauf si la
+  barre est vide) et la reconstruit de gauche à droite dès que c'est payable. Une case que le joueur
+  a construite autrement, ou un bâtiment vendu, ne sont jamais refaits.
+- 🧮 **Comptable** (100 ⭐) : renaît tout seul quand le gain atteint +100 / 200 / 500 % des étoiles déjà
+  gagnées (10 au minimum), dans le dernier biome choisi à la main s'il est proposé, sinon en Plaine.
+- Réglages : clic droit sur la poignée ⋮ → 🤖 Automatisation (activer/couper, seuil du Comptable).
+  Infobulle de l'étoile : « 🤖 Au travail ». Gardés après transcendance avec l'Héritage.
+- Les automates ne travaillent que jeu ouvert (pas hors-ligne). 5 succès. Sauvegarde v8.
 
 ### 3.4 Transcendance 🌌 → faite (voir phase 0.5)
-Reste à brancher sur les phases suivantes : reliques donnant un 4ᵉ choix de biome,
-plus d'emplacements de cartes, voisinage à distance 2.
+Reste à brancher : voisinage à distance 2. (Fait depuis : 4ᵉ/5ᵉ choix de biome avec le Cartographe,
+emplacements de cartes par transcendance.)
 
 ---
 
 ## Phase 4 — Confort et personnalisation
 Thèmes de la barre (débloqués par succès), onglet Stats avec graphique, mode compact,
-molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en texte.
+molette = améliorer, `save.bak` tournant + export/import en texte.
+**À traiter** : le panneau ⭐ fait ~850 px de haut avec 10 bonus d'étoiles ; sur un écran 1080p
+zoomé à 125 % il chevauche la barre. Piste : boutique repliable ou défilante.
 
 ---
 
@@ -198,7 +208,7 @@ molette = améliorer, Ctrl+clic = vendre, `save.bak` tournant + export/import en
 2. ~~Phase 0.5 : Transcendance~~ ✅
 3. ~~Phase 2.1 : bonus/malus de voisinage~~ ✅ · ~~Phase 1.1 : succès~~ ✅
 4. ~~Pièce dorée~~ ✅ · ~~Coffres de plans~~ ✅
-5. ~~Évolutions~~ ✅ · ~~Biomes~~ ✅ · **Automatisation**
+5. ~~Évolutions~~ ✅ · ~~Biomes~~ ✅ · ~~Automatisation~~ ✅
 6. Défis, confort
 
 Après chaque étape : `python -m unittest discover tests` puis `python tools/simulate.py`
